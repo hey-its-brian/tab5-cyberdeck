@@ -60,6 +60,22 @@ bool   net_scan_done(void);
 size_t net_scan_results(net_ap_t *out, size_t max);
 size_t net_scan_bss(net_bss_t *out, size_t max);
 
+/* Gateway: the deck runs its own WPA2 access point and NATs its clients onto
+ * the network it has joined (net_connect), so a phone or laptop can use the
+ * deck's uplink on the road. The AP credentials are kept in NVS; a random
+ * SSID/password is made on first use. Power save is off while the gateway
+ * runs, to keep latency down. */
+void        net_gw_enable(bool on);
+bool        net_gw_enabled(void);
+const char *net_gw_ssid(void);
+const char *net_gw_pass(void);
+const char *net_gw_ip(void);        /* the AP's own address, "" while off */
+int         net_gw_clients(void);   /* stations currently on the AP */
+bool        net_gw_nat_active(void); /* uplink up and NAT routing */
+/* Change the AP name/password (pass 8..63 chars); restarts the AP if on.
+ * False if rejected. */
+bool        net_gw_set(const char *ssid, const char *pass);
+
 /* True once SNTP has set the clock this boot. */
 bool net_time_synced(void);
 

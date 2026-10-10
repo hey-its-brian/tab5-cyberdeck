@@ -118,6 +118,45 @@ size_t net_scan_results(net_ap_t *out, size_t max)
     return n;
 }
 
+/* Gateway: a pretend AP with one client once the uplink is up. */
+static bool s_gw_on;
+static char s_gw_ssid[33];
+static char s_gw_pass[65];
+
+static void gw_load(void)
+{
+    if (s_gw_ssid[0]) return;
+    snprintf(s_gw_ssid, sizeof(s_gw_ssid), "deck-SIM1");
+    snprintf(s_gw_pass, sizeof(s_gw_pass), "simulated7");
+}
+
+void net_gw_enable(bool on)
+{
+    s_gw_on = on;
+    hal_cfg_set_i32("gw_on", on);
+}
+
+bool net_gw_enabled(void)
+{
+    gw_load();
+    return s_gw_on || hal_cfg_get_i32("gw_on", 0);
+}
+
+const char *net_gw_ssid(void) { gw_load(); return s_gw_ssid; }
+const char *net_gw_pass(void) { gw_load(); return s_gw_pass; }
+const char *net_gw_ip(void) { return net_gw_enabled() ? "192.168.73.1" : ""; }
+int net_gw_clients(void) { return net_gw_enabled() && net_state() == NET_CONNECTED ? 1 : 0; }
+bool net_gw_nat_active(void) { return net_gw_enabled() && net_state() == NET_CONNECTED; }
+
+bool net_gw_set(const char *ssid, const char *pass)
+{
+    size_t sl = strlen(ssid), pl = strlen(pass);
+    if (sl == 0 || sl > 32 || pl < 8 || pl > 63) return false;
+    snprintf(s_gw_ssid, sizeof(s_gw_ssid), "%s", ssid);
+    snprintf(s_gw_pass, sizeof(s_gw_pass), "%s", pass);
+    return true;
+}
+
 bool net_time_synced(void) { return net_state() == NET_CONNECTED; }
 
 /* ---- Async fetch --------------------------------------------------------- */

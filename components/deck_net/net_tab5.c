@@ -22,6 +22,8 @@
 #include "esp_netif_sntp.h"
 #include "esp_sntp.h"
 #include "esp_timer.h"
+#include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_wifi.h"
 #include "lwip/etharp.h"
 #include "lwip/netif.h"
@@ -44,6 +46,18 @@ static esp_timer_handle_t s_retry;
 static volatile bool s_ready;
 static volatile bool s_synced;
 static bool s_sntp_started;
+
+/* Gateway state. The AP netif always exists; the radio only runs it in
+ * APSTA mode while the gateway is on. */
+#define GW_MAX_CLIENTS 4
+static esp_netif_t *s_ap;
+static bool s_gw_on;
+static bool s_gw_nat;
+static char s_gw_ssid[33];
+static char s_gw_pass[65];
+static char s_gw_ip[16];
+static volatile int s_gw_clients;
+static int s_gw_third = 73; /* AP is 192.168.<third>.1/24 */
 
 static net_ap_t s_scan[SCAN_MAX];
 static size_t s_scan_n;
@@ -92,6 +106,112 @@ static void sntp_start(void)
     if (esp_netif_sntp_init(&cfg) == ESP_OK) s_sntp_started = true;
 }
 
+
+static void gw_uplink_up(const esp_netif_ip_info_t *sta);
+
+/* ---- Gateway ------------------------------------------------------------- */
+
+static const uint8_t k_gw_thirds[] = {73, 74, 99, 137, 201};
+
+static void gw_set_subnet(int third)
+{
+    esp_netif_ip_info_t ip = {0};
+    esp_netif_set_ip4_addr(&ip.ip, 192, 168, third, 1);
+    esp_netif_set_ip4_addr(&ip.gw, 192, 168, third, 1);
+    esp_netif_set_ip4_addr(&ip.netmask, 255, 255, 255, 0);
+    esp_netif_dhcps_stop(s_ap); /* "already stopped" is fine */
+    esp_netif_set_ip_info(s_ap, &ip);
+    s_gw_third = third;
+    snprintf(s_gw_ip, sizeof(s_gw_ip), IPSTR, IP2STR(&ip.ip));
+}
+
+static void gw_load(void)
+{
+    s_gw_on = hal_cfg_get_i32("gw_on", 0) != 0;
+    hal_cfg_get_str("gw_ssid", s_gw_ssid, sizeof(s_gw_ssid));
+    hal_cfg_get_str("gw_pass", s_gw_pass, sizeof(s_gw_pass));
+    if (s_gw_ssid[0] && strlen(s_gw_pass) >= 8) return;
+
+    uint8_t mac[6] = {0};
+    esp_wifi_get_mac(WIFI_IF_AP, mac);
+    snprintf(s_gw_ssid, sizeof(s_gw_ssid), "deck-%02X%02X", mac[4], mac[5]);
+    static const char cs[] = "abcdefghjkmnpqrstuvwxyz23456789"; /* no look-alikes */
+    for (int i = 0; i < 10; i++) s_gw_pass[i] = cs[esp_random() % (sizeof(cs) - 1)];
+    s_gw_pass[10] = '\0';
+    hal_cfg_set_str("gw_ssid", s_gw_ssid);
+    hal_cfg_set_str("gw_pass", s_gw_pass);
+}
+
+/* Bring the AP up or down. Called with the radio ready. */
+static void gw_apply(void)
+{
+    if (!s_gw_on) {
+        esp_netif_napt_disable(s_ap);
+        s_gw_nat   = false;
+        s_gw_ip[0] = '\0';
+        s_gw_clients = 0;
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        return;
+    }
+    wifi_config_t ap = {0};
+    strlcpy((char *)ap.ap.ssid, s_gw_ssid, sizeof(ap.ap.ssid));
+    strlcpy((char *)ap.ap.password, s_gw_pass, sizeof(ap.ap.password));
+    ap.ap.ssid_len       = strlen(s_gw_ssid);
+    ap.ap.authmode       = WIFI_AUTH_WPA2_PSK;
+    ap.ap.max_connection = GW_MAX_CLIENTS;
+    ap.ap.pmf_cfg.required = false;
+    gw_set_subnet(s_gw_third);
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    esp_wifi_set_ps(WIFI_PS_NONE); /* latency over battery while sharing */
+    if (s_state == NET_CONNECTED) {
+        esp_netif_ip_info_t sta;
+        if (esp_netif_get_ip_info(s_sta, &sta) == ESP_OK) gw_uplink_up(&sta);
+    }
+}
+
+/* The uplink has an address: move the AP off its subnet if they collide,
+ * hand clients the uplink's DNS, and turn the router on. */
+static void gw_uplink_up(const esp_netif_ip_info_t *sta)
+{
+    if (!s_gw_on || !s_ap) return;
+
+    uint32_t mask = sta->netmask.addr;
+    bool clear = false;
+    for (size_t i = 0; i < sizeof(k_gw_thirds); i++) {
+        esp_netif_ip_info_t ap;
+        if (esp_netif_get_ip_info(s_ap, &ap) != ESP_OK) break;
+        if ((sta->ip.addr & mask) != (ap.ip.addr & mask)) { clear = true; break; }
+        ESP_LOGW(TAG, "uplink %s overlaps the AP subnet, moving the AP", s_ssid);
+        gw_set_subnet(k_gw_thirds[(i + 1) % sizeof(k_gw_thirds)]);
+        esp_wifi_deauth_sta(0); /* clients rejoin and take a new lease */
+    }
+    if (!clear) {
+        /* Every candidate third collides with the uplink's netmask (it covers
+         * all of 192.168.0.0/16): leave DHCP/NAT off rather than route onto a
+         * subnet indistinguishable from the uplink's. */
+        ESP_LOGE(TAG, "gateway FAILED: no AP subnet clear of uplink %s, NAT disabled", s_ssid);
+        s_gw_nat = false;
+        return;
+    }
+
+    esp_netif_dns_info_t dns = {0};
+    if (esp_netif_get_dns_info(s_sta, ESP_NETIF_DNS_MAIN, &dns) != ESP_OK || dns.ip.u_addr.ip4.addr == 0)
+        esp_netif_set_ip4_addr(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    esp_netif_dhcps_stop(s_ap);
+    esp_netif_set_dns_info(s_ap, ESP_NETIF_DNS_MAIN, &dns);
+    uint8_t offer = 0x02; /* OFFER_DNS: put our DNS in the lease */
+    esp_netif_dhcps_option(s_ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+    esp_netif_dhcps_start(s_ap);
+
+    esp_netif_set_default_netif(s_sta);
+    s_gw_nat = esp_netif_napt_enable(s_ap) == ESP_OK;
+    ESP_LOGI(TAG, "gateway %s: AP '%s' %s -> '%s' NAT %s", s_gw_nat ? "up" : "FAILED", s_gw_ssid, s_gw_ip, s_ssid,
+             s_gw_nat ? "on" : "off");
+}
+
 /* ---- Wi-Fi events -------------------------------------------------------- */
 
 static void retry_cb(void *arg)
@@ -110,6 +230,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_ip[0] = '\0';
+        s_gw_nat = false;
         if (!s_ssid[0]) {
             s_state = NET_IDLE;
             return;
@@ -151,6 +272,12 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "scan: %d networks%s%s", (int)s_scan_n, s_scan_n ? ", strongest " : "",
                  s_scan_n ? s_scan[0].ssid : "");
         s_scan_done = true;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        s_gw_clients++;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
+        if (s_gw_clients > 0) s_gw_clients--;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STOP) {
+        s_gw_clients = 0;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
@@ -158,6 +285,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_fails = 0;
         ESP_LOGI(TAG, "connected to '%s', IP %s", s_ssid, s_ip);
         sntp_start();
+        gw_uplink_up(&ev->ip_info);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        s_gw_nat = false;
     }
 }
 
@@ -187,6 +317,7 @@ static void net_task(void *arg)
     }
     esp_wifi_set_storage(WIFI_STORAGE_RAM); /* credentials live in our own NVS */
     esp_wifi_set_mode(WIFI_MODE_STA);
+    gw_load();
 
     char pass[65] = "";
     hal_cfg_get_str("wifi_ssid", s_ssid, sizeof(s_ssid));
@@ -194,6 +325,7 @@ static void net_task(void *arg)
     if (s_ssid[0]) apply_config(s_ssid, pass);
     s_state = s_ssid[0] ? NET_CONNECTING : NET_IDLE;
     s_ready = true;
+    if (s_gw_on) gw_apply(); /* APSTA before start, so the AP comes up with the STA */
     esp_wifi_start(); /* STA_START then connects if configured */
 #ifdef DECK_NET_BOOT_SCAN
     net_scan_start(); /* bring-up check: proves the C6 link end to end */
@@ -227,11 +359,13 @@ void net_init(void)
     esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_STOP, sta_start_guard, NULL);
     s_sta = esp_netif_create_default_wifi_sta();
     esp_netif_set_hostname(s_sta, "deck");
+    s_ap = esp_netif_create_default_wifi_ap();
 
     const esp_timer_create_args_t targs = {.callback = retry_cb, .name = "wifi_retry"};
     esp_timer_create(&targs, &s_retry);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_event, NULL);
 
     xTaskCreatePinnedToCore(net_task, "net", 6144, NULL, 5, NULL, 0);
 }
@@ -319,6 +453,34 @@ size_t net_scan_bss(net_bss_t *out, size_t max)
     size_t n = s_bss_n < max ? s_bss_n : max;
     memcpy(out, s_bss, n * sizeof(net_bss_t));
     return n;
+}
+
+/* ---- Gateway control ----------------------------------------------------- */
+
+void net_gw_enable(bool on)
+{
+    s_gw_on = on;
+    hal_cfg_set_i32("gw_on", on ? 1 : 0);
+    if (s_ready) gw_apply(); /* otherwise net_task applies it after bring-up */
+}
+
+bool net_gw_enabled(void) { return s_gw_on; }
+const char *net_gw_ssid(void) { return s_gw_ssid; }
+const char *net_gw_pass(void) { return s_gw_pass; }
+const char *net_gw_ip(void) { return s_gw_on ? s_gw_ip : ""; }
+int net_gw_clients(void) { return s_gw_on ? s_gw_clients : 0; }
+bool net_gw_nat_active(void) { return s_gw_on && s_gw_nat; }
+
+bool net_gw_set(const char *ssid, const char *pass)
+{
+    size_t sl = strlen(ssid), pl = strlen(pass);
+    if (sl == 0 || sl > 32 || pl < 8 || pl > 63) return false;
+    strlcpy(s_gw_ssid, ssid, sizeof(s_gw_ssid));
+    strlcpy(s_gw_pass, pass, sizeof(s_gw_pass));
+    hal_cfg_set_str("gw_ssid", s_gw_ssid);
+    hal_cfg_set_str("gw_pass", s_gw_pass);
+    if (s_gw_on && s_ready) gw_apply();
+    return true;
 }
 
 bool net_time_synced(void) { return s_synced; }

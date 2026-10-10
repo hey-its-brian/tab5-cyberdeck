@@ -122,3 +122,7 @@ CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 # in RAM so a flash write (settings, OTA) cannot hold it off long enough to
 # overflow the receive FIFO.
 CONFIG_UART_ISR_IN_IRAM=y
+
+# Gateway: route the deck's SoftAP clients onto the joined network
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
