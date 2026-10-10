@@ -15,6 +15,7 @@
 #include "lvgl.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -108,6 +109,20 @@ static void sntp_start(void)
 
 
 static void gw_uplink_up(const esp_netif_ip_info_t *sta);
+
+/* Internal DMA-capable RAM is what the SDIO link to the C6 needs; the driver
+ * aborts when it runs dry. Debug-level log while clients are on the AP. */
+static void gw_stats_cb(void *arg)
+{
+    (void)arg;
+    if (s_gw_clients <= 0) return;
+    uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    ESP_LOGD(TAG, "heap: internal free %u, largest %u, low-water %u; dma largest %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(caps));
+}
 
 /* ---- Gateway ------------------------------------------------------------- */
 
@@ -204,7 +219,8 @@ static void gw_uplink_up(const esp_netif_ip_info_t *sta)
     esp_netif_set_dns_info(s_ap, ESP_NETIF_DNS_MAIN, &dns);
     uint8_t offer = 0x02; /* OFFER_DNS: put our DNS in the lease */
     esp_netif_dhcps_option(s_ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
-    esp_netif_dhcps_start(s_ap);
+    esp_err_t ds = esp_netif_dhcps_start(s_ap);
+    ESP_LOGI(TAG, "AP dhcps start: %s, DNS " IPSTR, esp_err_to_name(ds), IP2STR(&dns.ip.u_addr.ip4));
 
     esp_netif_set_default_netif(s_sta);
     s_gw_nat = esp_netif_napt_enable(s_ap) == ESP_OK;
@@ -272,9 +288,18 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "scan: %d networks%s%s", (int)s_scan_n, s_scan_n ? ", strongest " : "",
                  s_scan_n ? s_scan[0].ssid : "");
         s_scan_done = true;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_START) {
+        ESP_LOGI(TAG, "AP started");
+    } else if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
+        ip_event_ap_staipassigned_t *ev = (ip_event_ap_staipassigned_t *)data;
+        ESP_LOGI(TAG, "AP lease: " IPSTR, IP2STR(&ev->ip));
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        wifi_event_ap_staconnected_t *ev = (wifi_event_ap_staconnected_t *)data;
+        ESP_LOGI(TAG, "AP client joined " MACSTR, MAC2STR(ev->mac));
         s_gw_clients++;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
+        wifi_event_ap_stadisconnected_t *ev = (wifi_event_ap_stadisconnected_t *)data;
+        ESP_LOGW(TAG, "AP client left " MACSTR " (reason %d)", MAC2STR(ev->mac), ev->reason);
         if (s_gw_clients > 0) s_gw_clients--;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STOP) {
         s_gw_clients = 0;
@@ -363,9 +388,14 @@ void net_init(void)
 
     const esp_timer_create_args_t targs = {.callback = retry_cb, .name = "wifi_retry"};
     esp_timer_create(&targs, &s_retry);
+    static esp_timer_handle_t stats;
+    const esp_timer_create_args_t sargs = {.callback = gw_stats_cb, .name = "gw_stats"};
+    esp_timer_create(&sargs, &stats);
+    esp_timer_start_periodic(stats, 2000000);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_event, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, on_event, NULL);
 
     xTaskCreatePinnedToCore(net_task, "net", 6144, NULL, 5, NULL, 0);
 }

@@ -126,3 +126,15 @@ CONFIG_UART_ISR_IN_IRAM=y
 # Gateway: route the deck's SoftAP clients onto the joined network
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
+# Keep lwIP/NAT buffers out of internal RAM: the SDIO link to the C6 needs
+# contiguous DMA-capable internal memory and aborts when it can't get it.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# SPIRAM_TRY_ALLOCATE_WIFI_LWIP also widens the C6's block-ack window and RX
+# buffer count (and forces static TX buffers); keep the original sizes.
+CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=10
+CONFIG_WIFI_RMT_RX_BA_WIN=6
+# Every queued packet holds a full-size buffer from internal DMA RAM, which
+# the pool never gives back; under NAT load 2 x 20 of them ran the heap dry and
+# the driver asserts. Shorter queues cap the peak.
+CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=8
+CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=8
