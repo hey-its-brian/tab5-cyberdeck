@@ -70,7 +70,6 @@ bool        net_gw_enabled(void);
 const char *net_gw_ssid(void);
 const char *net_gw_pass(void);
 const char *net_gw_ip(void);        /* the AP's own address, "" while off */
-int         net_gw_clients(void);   /* stations currently on the AP */
 bool        net_gw_nat_active(void); /* uplink up and NAT routing */
 /* Change the AP name/password (pass 8..63 chars); restarts the AP if on.
  * False if rejected. */

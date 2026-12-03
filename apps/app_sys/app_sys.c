@@ -40,7 +40,6 @@ typedef struct {
     lv_obj_t *gw_status;
     lv_obj_t *gw_ap;
     lv_obj_t *gw_pass;
-    lv_obj_t *gw_clients;
     lv_obj_t *tz_val;
     lv_obj_t *ntp;
     lv_timer_t *scan_poll;
@@ -453,11 +452,6 @@ static void refresh_net(void)
     lv_obj_set_style_text_color(s_ui.gw_status, net_gw_nat_active() ? g_pal.ok : gw ? g_pal.warn : g_pal.dim, 0);
     lv_label_set_text(s_ui.gw_ap, net_gw_ssid());
     lv_label_set_text(s_ui.gw_pass, net_gw_pass());
-    if (gw) {
-        lv_label_set_text_fmt(s_ui.gw_clients, "%d", net_gw_clients());
-    } else {
-        lv_label_set_text(s_ui.gw_clients, "--");
-    }
     lv_label_set_text(s_ui.tz_val, hal_tz_name(hal_tz_get()));
     lv_label_set_text(s_ui.ntp, net_time_synced() ? "NTP: SYNCED" : st == NET_CONNECTED ? "NTP: SYNCING"
                                                                                         : "NTP: WAITING FOR NETWORK");
@@ -913,7 +907,6 @@ static bool start(deck_app_t *self, lv_obj_t *parent)
     add_switch(grow, net_gw_enabled(), gw_changed);
     s_ui.gw_ap      = kv_row(mid, "AP");
     s_ui.gw_pass    = kv_row(mid, "PASS");
-    s_ui.gw_clients = kv_row(mid, "CLIENTS");
 
     lv_obj_t *ts = deck_section(mid, "TIME");
     lv_obj_set_style_margin_top(ts, 8, 0);

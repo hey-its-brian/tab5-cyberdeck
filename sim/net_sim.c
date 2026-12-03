@@ -145,7 +145,6 @@ bool net_gw_enabled(void)
 const char *net_gw_ssid(void) { gw_load(); return s_gw_ssid; }
 const char *net_gw_pass(void) { gw_load(); return s_gw_pass; }
 const char *net_gw_ip(void) { return net_gw_enabled() ? "192.168.73.1" : ""; }
-int net_gw_clients(void) { return net_gw_enabled() && net_state() == NET_CONNECTED ? 1 : 0; }
 bool net_gw_nat_active(void) { return net_gw_enabled() && net_state() == NET_CONNECTED; }
 
 bool net_gw_set(const char *ssid, const char *pass)

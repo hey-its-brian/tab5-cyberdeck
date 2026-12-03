@@ -498,7 +498,6 @@ bool net_gw_enabled(void) { return s_gw_on; }
 const char *net_gw_ssid(void) { return s_gw_ssid; }
 const char *net_gw_pass(void) { return s_gw_pass; }
 const char *net_gw_ip(void) { return s_gw_on ? s_gw_ip : ""; }
-int net_gw_clients(void) { return s_gw_on ? s_gw_clients : 0; }
 bool net_gw_nat_active(void) { return s_gw_on && s_gw_nat; }
 
 bool net_gw_set(const char *ssid, const char *pass)
