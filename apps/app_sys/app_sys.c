@@ -43,19 +43,29 @@ typedef struct {
     lv_obj_t *ota_status;
     lv_obj_t *ota_btn;
     bool ota_want_install; /* a CHECK the user pressed: offer the install as soon as it finds one */
+
+    /* NETWORKS tab: the saved list, rebuilt after every change to it. */
+    lv_obj_t *net_add;                    /* the ADD button: focus goes here after a change */
+    lv_obj_t *net_list;                   /* rows go here */
+    net_saved_t net_items[NET_SAVED_MAX]; /* copies the row buttons point into */
+    int net_count;
+    lv_obj_t *net_status[NET_SAVED_MAX]; /* per row, refreshed with the clock */
+    char net_target[NET_SSID_MAX + 1];   /* the saved network a modal acts on */
+    char net_name[NET_SSID_MAX + 1];     /* EDIT: the new name, while its password is asked */
 } sys_ui_t;
 
 static sys_ui_t s_ui;
 
-/* Which tab shows, and the app whose switch to focus on APPLICATIONS; kept
- * outside s_ui so app_sys_open_applications() can set them before start().
- * stop() resets the tab, so every start (rebuilds included) opens on
- * SETTINGS unless APPLICATIONS was asked for; the rebuilds this module
- * triggers (accent, clock modal) all come from the SETTINGS tab. */
+/* Tabs, left to right. Which one shows, and the app whose switch to focus on
+ * APPLICATIONS, are kept outside s_ui so app_sys_open_applications() can set
+ * them before start(). stop() resets the tab, so every start (rebuilds
+ * included) opens on SETTINGS unless APPLICATIONS was asked for; the rebuilds
+ * this module triggers (accent, clock modal) all come from the SETTINGS tab. */
+enum { TAB_SETTINGS, TAB_NETWORKS, TAB_APPS, TAB_COUNT };
 static deck_app_t s_app;
-static bool s_apps_tab;
+static int s_tab;
 static const deck_app_t *s_focus;
-static lv_obj_t *s_tab_btn[2], *s_pages[2];
+static lv_obj_t *s_tab_btn[TAB_COUNT], *s_pages[TAB_COUNT];
 
 enum { INFO_BOARD, INFO_CHIP, INFO_PSRAM, INFO_SRAM, INFO_UPTIME, INFO_KBD, INFO_SD, INFO_PWR, INFO_FW, INFO_SEC, INFO_COUNT };
 
@@ -324,12 +334,26 @@ static void password_entered(const char *text, void *ud)
     if (text) net_connect(s_join_ssid, text);
 }
 
+/* Joins s_join_ssid. A network the deck has joined before uses its saved
+ * password, so nothing is asked; otherwise a secured one asks for it. */
+static void join_selected(bool secured)
+{
+    char pass[NET_PASS_MAX + 2];
+    if (net_saved_find(s_join_ssid, pass, sizeof(pass))) {
+        net_connect(s_join_ssid, pass);
+    } else if (secured) {
+        deck_modal_password(s_join_ssid, password_entered, NULL);
+    } else {
+        net_connect(s_join_ssid, "");
+    }
+}
+
 static void other_ssid_entered(const char *text, void *ud)
 {
     (void)ud;
     if (text == NULL || text[0] == '\0') return;
     snprintf(s_join_ssid, sizeof(s_join_ssid), "%s", text);
-    deck_modal_password(s_join_ssid, password_entered, NULL);
+    join_selected(true);
 }
 
 static void network_picked(int index, void *ud)
@@ -341,11 +365,7 @@ static void network_picked(int index, void *ud)
         return;
     }
     snprintf(s_join_ssid, sizeof(s_join_ssid), "%s", s_aps[index].ssid);
-    if (s_aps[index].secure) {
-        deck_modal_password(s_join_ssid, password_entered, NULL);
-    } else {
-        net_connect(s_join_ssid, "");
-    }
+    join_selected(s_aps[index].secure);
 }
 
 static void scan_poll(lv_timer_t *t)
@@ -360,8 +380,9 @@ static void scan_poll(lv_timer_t *t)
     const char *items[SCAN_SHOW + 1];
     for (int i = 0; i < s_ap_count; i++) {
         int bars = s_aps[i].rssi > -55 ? 4 : s_aps[i].rssi > -65 ? 3 : s_aps[i].rssi > -75 ? 2 : 1;
-        snprintf(rows[i], sizeof(rows[i]), "%-32.32s %s %.*s", s_aps[i].ssid, s_aps[i].secure ? "LOCK" : "OPEN",
-                 bars, "||||");
+        bool saved = net_saved_find(s_aps[i].ssid, NULL, 0);
+        snprintf(rows[i], sizeof(rows[i]), "%-32.32s %-5s %.*s", s_aps[i].ssid,
+                 saved ? "SAVED" : s_aps[i].secure ? "LOCK" : "OPEN", bars, "||||");
         items[i] = rows[i];
     }
     snprintf(rows[s_ap_count], sizeof(rows[0]), "Other network...");
@@ -441,6 +462,227 @@ static void refresh_net(void)
     lv_label_set_text(s_ui.ntp, net_time_synced() ? "NTP: SYNCED" : st == NET_CONNECTED ? "NTP: SYNCING"
                                                                                         : "NTP: WAITING FOR NETWORK");
     lv_obj_set_style_text_color(s_ui.ntp, net_time_synced() ? g_pal.ok : g_pal.dim, 0);
+}
+
+/* ---- NETWORKS: the saved Wi-Fi networks ---------------------------------- */
+
+static lv_obj_t *small_button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *ud);
+static void      saved_connect_clicked(lv_event_t *e);
+static void      saved_edit_clicked(lv_event_t *e);
+static void      saved_remove_clicked(lv_event_t *e);
+
+/* What the radio is doing with a saved network, for its row. */
+static void saved_status(const net_saved_t *n, char *buf, size_t len, lv_color_t *color)
+{
+    net_state_t st = net_state();
+    bool active    = net_ssid()[0] && strcmp(net_ssid(), n->ssid) == 0;
+    const char *text;
+    if (active && st == NET_CONNECTED) {
+        text   = "CONNECTED";
+        *color = g_pal.ok;
+    } else if (active && (st == NET_CONNECTING || st == NET_STARTING)) {
+        text   = "CONNECTING";
+        *color = g_pal.warn;
+    } else {
+        text   = n->pass[0] ? "PASSWORD SAVED" : "OPEN NETWORK";
+        *color = g_pal.dim;
+    }
+    snprintf(buf, len, "%s", text);
+}
+
+static void refresh_saved_status(void)
+{
+    for (int i = 0; i < s_ui.net_count; i++) {
+        if (s_ui.net_status[i] == NULL) continue;
+        char buf[32];
+        lv_color_t c;
+        saved_status(&s_ui.net_items[i], buf, sizeof(buf), &c);
+        lv_label_set_text(s_ui.net_status[i], buf);
+        lv_obj_set_style_text_color(s_ui.net_status[i], c, 0);
+    }
+}
+
+/* Buttons leave the focus group before their rows are freed. */
+static void drop_focus(lv_obj_t *obj)
+{
+    uint32_t n = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(obj, (int32_t)i);
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_CLICK_FOCUSABLE)) lv_group_remove_obj(c);
+        drop_focus(c);
+    }
+}
+
+static void saved_row(int i)
+{
+    net_saved_t *n = &s_ui.net_items[i];
+    lv_obj_t *row  = deck_box(s_ui.net_list);
+    lv_obj_set_size(row, LV_PCT(100), 76);
+
+    lv_obj_t *name = deck_label(row, g_font.disp_s, g_pal.text, n->ssid);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(name, 500);
+    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 8, 6);
+    s_ui.net_status[i] = deck_label(row, g_font.mono_s, g_pal.dim, "");
+    lv_obj_align(s_ui.net_status[i], LV_ALIGN_BOTTOM_LEFT, 8, -6);
+
+    lv_obj_t *rm = small_button(row, "REMOVE", saved_remove_clicked, n);
+    lv_obj_set_width(rm, 140);
+    lv_obj_align(rm, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_t *ed = small_button(row, "EDIT", saved_edit_clicked, n);
+    lv_obj_set_width(ed, 140);
+    lv_obj_align_to(ed, rm, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    lv_obj_t *cn = small_button(row, "CONNECT", saved_connect_clicked, n);
+    lv_obj_set_width(cn, 160);
+    lv_obj_align_to(cn, ed, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+}
+
+static void rebuild_saved(void)
+{
+    if (s_ui.net_list == NULL) return;
+    drop_focus(s_ui.net_list);
+    lv_obj_clean(s_ui.net_list);
+    s_ui.net_count = (int)net_saved_list(s_ui.net_items, NET_SAVED_MAX);
+    for (int i = 0; i < NET_SAVED_MAX; i++) s_ui.net_status[i] = NULL;
+    if (s_ui.net_count == 0) {
+        deck_label(s_ui.net_list, g_font.mono_m, g_pal.dim,
+                   "Nothing saved yet. ADD a network, or SCAN & JOIN one nearby: a network joined once is remembered.");
+    }
+    for (int i = 0; i < s_ui.net_count; i++) saved_row(i);
+    refresh_saved_status();
+}
+
+/* After a change made in a modal: rebuild, and focus ADD (the row that was
+ * focused may be gone). */
+static void saved_changed(void)
+{
+    rebuild_saved();
+    if (s_ui.net_add) lv_group_focus_obj(s_ui.net_add);
+}
+
+static void refuse(const char *why)
+{
+    const char *cols[] = {why};
+    deck_modal_info("NOT SAVED", cols, 1);
+}
+
+static bool fits_ssid(const char *text) { return strlen(text) <= NET_SSID_MAX; }
+
+static void saved_connect_clicked(lv_event_t *e)
+{
+    const net_saved_t *n = lv_event_get_user_data(e);
+    net_connect(n->ssid, n->pass);
+    refresh_saved_status();
+}
+
+static void saved_remove_answer(bool yes, void *ud)
+{
+    (void)ud;
+    if (!yes) return;
+    bool active = net_ssid()[0] && strcmp(net_ssid(), s_ui.net_target) == 0;
+    net_saved_remove(s_ui.net_target);
+    if (active) net_forget();
+    saved_changed();
+}
+
+static void saved_remove_clicked(lv_event_t *e)
+{
+    const net_saved_t *n = lv_event_get_user_data(e);
+    snprintf(s_ui.net_target, sizeof(s_ui.net_target), "%s", n->ssid);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%s and its password are removed from the saved networks.", n->ssid);
+    deck_modal_confirm_danger("REMOVE NETWORK", msg, "REMOVE", saved_remove_answer, NULL);
+}
+
+static void edit_password_entered(const char *text, void *ud)
+{
+    (void)ud;
+    if (text == NULL) return;
+    bool active = net_ssid()[0] && strcmp(net_ssid(), s_ui.net_target) == 0;
+    if (!net_saved_update(s_ui.net_target, s_ui.net_name, text)) {
+        refuse("Not saved: another saved network already has that name, or the password is over 63 characters.");
+        return;
+    }
+    if (active) net_connect(s_ui.net_name, text); /* the deck is on it: rejoin with what was saved */
+    saved_changed();
+}
+
+static void edit_name_entered(const char *text, void *ud)
+{
+    (void)ud;
+    if (text == NULL || text[0] == '\0') return;
+    if (!fits_ssid(text)) {
+        refuse("Not saved: a network name is 32 characters at most.");
+        return;
+    }
+    snprintf(s_ui.net_name, sizeof(s_ui.net_name), "%s", text);
+    char pass[NET_PASS_MAX + 2] = "";
+    net_saved_find(s_ui.net_target, pass, sizeof(pass));
+    deck_modal_password_with("NETWORK PASSWORD", pass, edit_password_entered, NULL);
+}
+
+static void saved_edit_clicked(lv_event_t *e)
+{
+    const net_saved_t *n = lv_event_get_user_data(e);
+    snprintf(s_ui.net_target, sizeof(s_ui.net_target), "%s", n->ssid);
+    deck_modal_prompt("NETWORK NAME (SSID)", n->ssid, edit_name_entered, NULL);
+}
+
+static void add_password_entered(const char *text, void *ud)
+{
+    (void)ud;
+    if (text == NULL) return;
+    if (!net_saved_upsert(s_ui.net_name, text)) {
+        char why[128];
+        snprintf(why, sizeof(why), "Not saved: the list holds %d networks, and a password is %d characters at most.",
+                 NET_SAVED_MAX, NET_PASS_MAX);
+        refuse(why);
+        return;
+    }
+    saved_changed();
+}
+
+static void add_name_entered(const char *text, void *ud)
+{
+    (void)ud;
+    if (text == NULL || text[0] == '\0') return;
+    if (!fits_ssid(text)) {
+        refuse("Not saved: a network name is 32 characters at most.");
+        return;
+    }
+    snprintf(s_ui.net_name, sizeof(s_ui.net_name), "%s", text);
+    deck_modal_password("NETWORK PASSWORD (EMPTY IF OPEN)", add_password_entered, NULL);
+}
+
+static void add_clicked(lv_event_t *e)
+{
+    (void)e;
+    deck_modal_prompt("NETWORK NAME (SSID)", "", add_name_entered, NULL);
+}
+
+static void build_networks(lv_obj_t *page)
+{
+    lv_obj_t *list = column_panel(page, 0);
+    lv_obj_set_size(list, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_pad_row(list, 10, 0);
+    /* Like APPLICATIONS: the list can outgrow the page. */
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    deck_section(list, "SAVED NETWORKS");
+
+    lv_obj_t *bar = deck_box(list);
+    lv_obj_set_width(bar, LV_PCT(100));
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(bar, 12, 0);
+    s_ui.net_add = small_button(bar, "ADD", add_clicked, NULL);
+    small_button(bar, "SCAN & JOIN", join_clicked, NULL);
+
+    s_ui.net_list = deck_box(list);
+    lv_obj_set_width(s_ui.net_list, LV_PCT(100));
+    lv_obj_set_height(s_ui.net_list, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_ui.net_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_ui.net_list, 8, 0);
+    rebuild_saved();
 }
 
 /* ---- Firmware updates ---------------------------------------------------- */
@@ -592,6 +834,7 @@ static void refresh(lv_timer_t *t)
     lv_label_set_text_fmt(s_ui.clock_val, "%04d-%02d-%02d  %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
                           tm.tm_mday, tm.tm_hour, tm.tm_min);
     refresh_net();
+    refresh_saved_status();
     refresh_ota();
 }
 
@@ -739,11 +982,11 @@ static lv_obj_t *build_applications(lv_obj_t *page)
     return focus_sw;
 }
 
-static void set_tab(bool apps)
+static void set_tab(int tab)
 {
-    s_apps_tab = apps;
-    for (int i = 0; i < 2; i++) {
-        bool on = (i == 1) == apps;
+    s_tab = tab;
+    for (int i = 0; i < TAB_COUNT; i++) {
+        bool on = i == tab;
         if (on) {
             lv_obj_remove_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
         } else {
@@ -753,15 +996,15 @@ static void set_tab(bool apps)
     }
 }
 
-static void tab_clicked(lv_event_t *e) { set_tab(lv_event_get_user_data(e) != NULL); }
+static void tab_clicked(lv_event_t *e) { set_tab((int)(intptr_t)lv_event_get_user_data(e)); }
 
 void app_sys_open_applications(const deck_app_t *focus)
 {
-    s_apps_tab = true;
-    s_focus    = focus;
+    s_tab   = TAB_APPS;
+    s_focus = focus;
     if (!deck_shell_launch_from(&s_app, deck_home_apps())) { /* Back returns to APPS */
-        s_apps_tab = false; /* refused: the next Alt+S opens on SETTINGS */
-        s_focus    = NULL;
+        s_tab   = TAB_SETTINGS; /* refused: the next Alt+S opens on SETTINGS */
+        s_focus = NULL;
     }
 }
 
@@ -781,19 +1024,23 @@ static bool start(deck_app_t *self, lv_obj_t *parent)
     lv_obj_set_size(tabs, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(tabs, 12, 0);
-    s_tab_btn[0] = small_button(tabs, "SETTINGS", tab_clicked, NULL);
-    s_tab_btn[1] = small_button(tabs, "APPLICATIONS", tab_clicked, (void *)1);
-    for (int i = 0; i < 2; i++) lv_obj_set_style_min_height(s_tab_btn[i], 42, 0);
+    s_tab_btn[TAB_SETTINGS] = small_button(tabs, "SETTINGS", tab_clicked, (void *)TAB_SETTINGS);
+    s_tab_btn[TAB_NETWORKS] = small_button(tabs, "NETWORKS", tab_clicked, (void *)TAB_NETWORKS);
+    s_tab_btn[TAB_APPS]     = small_button(tabs, "APPLICATIONS", tab_clicked, (void *)TAB_APPS);
+    for (int i = 0; i < TAB_COUNT; i++) lv_obj_set_style_min_height(s_tab_btn[i], 42, 0);
 
     lv_obj_t *root = deck_box(outer);
     lv_obj_set_width(root, LV_PCT(100));
     lv_obj_set_flex_grow(root, 1);
     lv_obj_set_flex_flow(root, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(root, 20, 0);
-    s_pages[0] = root;
-    s_pages[1] = deck_box(outer);
-    lv_obj_set_width(s_pages[1], LV_PCT(100));
-    lv_obj_set_flex_grow(s_pages[1], 1);
+    s_pages[TAB_SETTINGS] = root;
+    s_pages[TAB_NETWORKS] = deck_box(outer);
+    lv_obj_set_width(s_pages[TAB_NETWORKS], LV_PCT(100));
+    lv_obj_set_flex_grow(s_pages[TAB_NETWORKS], 1);
+    s_pages[TAB_APPS] = deck_box(outer);
+    lv_obj_set_width(s_pages[TAB_APPS], LV_PCT(100));
+    lv_obj_set_flex_grow(s_pages[TAB_APPS], 1);
 
     /* ---- DISPLAY ---- */
     lv_obj_t *left = column_panel(root, 372);
@@ -928,16 +1175,17 @@ static bool start(deck_app_t *self, lv_obj_t *parent)
     lv_obj_align(bl, LV_ALIGN_RIGHT_MID, -90, 0);
     add_switch(urow, hal_cfg_get_i32("ota_beta", 0) != 0, beta_changed);
 
-    lv_obj_t *focus_sw = build_applications(s_pages[1]);
+    build_networks(s_pages[TAB_NETWORKS]);
+    lv_obj_t *focus_sw = build_applications(s_pages[TAB_APPS]);
 
     refresh(NULL);
     s_ui.timer = lv_timer_create(refresh, 1000, NULL);
-    set_tab(s_apps_tab);
-    if (s_apps_tab && focus_sw) {
+    set_tab(s_tab);
+    if (s_tab == TAB_APPS && focus_sw) {
         lv_obj_scroll_to_view_recursive(focus_sw, LV_ANIM_OFF);
         lv_group_focus_obj(focus_sw);
     } else {
-        lv_group_focus_obj(s_apps_tab ? s_tab_btn[1] : slider);
+        lv_group_focus_obj(s_tab == TAB_APPS ? s_tab_btn[TAB_APPS] : slider);
     }
     s_focus = NULL;
     return true;
@@ -949,7 +1197,7 @@ static void stop(deck_app_t *self)
     if (s_ui.timer) lv_timer_delete(s_ui.timer);
     if (s_ui.scan_poll) lv_timer_delete(s_ui.scan_poll);
     s_ui = (sys_ui_t){0};
-    s_apps_tab = false; /* next visit opens on SETTINGS */
+    s_tab = TAB_SETTINGS; /* next visit opens on SETTINGS */
 }
 
 static bool on_key(deck_app_t *self, const deck_key_t *k)

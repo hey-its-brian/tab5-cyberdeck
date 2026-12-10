@@ -225,6 +225,11 @@ void deck_modal_password(const char *title, deck_prompt_cb_t cb, void *user)
     prompt_build(title, "", true, cb, user);
 }
 
+void deck_modal_password_with(const char *title, const char *initial, deck_prompt_cb_t cb, void *user)
+{
+    prompt_build(title, initial, true, cb, user);
+}
+
 static void row_clicked(lv_event_t *e)
 {
     s_m.list_choice = (int)(intptr_t)lv_event_get_user_data(e);
