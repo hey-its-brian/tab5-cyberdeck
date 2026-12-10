@@ -273,6 +273,7 @@ void net_connect(const char *ssid, const char *pass)
 {
     hal_cfg_set_str("wifi_ssid", ssid);
     hal_cfg_set_str("wifi_pass", pass);
+    net_saved_upsert(ssid, pass); /* remembered for the next network that needs it */
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
     if (!s_ready) return; /* net_task applies it once the radio is up */
     s_fails = 0;

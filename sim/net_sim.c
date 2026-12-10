@@ -68,6 +68,7 @@ void net_connect(const char *ssid, const char *pass)
 {
     hal_cfg_set_str("wifi_ssid", ssid);
     hal_cfg_set_str("wifi_pass", pass);
+    net_saved_upsert(ssid, pass);
     snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
     s_state      = NET_CONNECTING;
     s_connect_at = lv_tick_get();
