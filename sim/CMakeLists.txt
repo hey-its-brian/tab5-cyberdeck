@@ -68,6 +68,7 @@ add_executable(deck_sim
     hal_sim.c
     net_sim.c
     ${ROOT}/components/deck_net/net_tools.c
+    ${ROOT}/components/deck_net/net_store.c
     sentinel_sim.c
     ${ROOT}/components/deck_sentinel/sentinel_store.c
     ${ROOT}/components/deck_sentinel/sentinel_drivelog.c
@@ -147,6 +148,11 @@ target_compile_options(calc_test PRIVATE -Wall -Wextra)
 target_link_libraries(calc_test PRIVATE m)
 enable_testing()
 add_test(NAME calc_engine COMMAND calc_test)
+
+add_executable(net_store_test net_store_test.c ${ROOT}/components/deck_net/net_store.c)
+target_include_directories(net_store_test PRIVATE ${ROOT}/components/deck_net/include ${ROOT}/components/deck_hal/include)
+target_compile_options(net_store_test PRIVATE -Wall -Wextra)
+add_test(NAME saved_wifi_networks COMMAND net_store_test)
 
 add_executable(nettools_test nettools_test.c ${ROOT}/components/deck_net/net_tools.c)
 target_include_directories(nettools_test PRIVATE ${ROOT}/components/deck_net/include ${ROOT}/components/deck_ui/include ${ROOT}/components/deck_hal/include)
