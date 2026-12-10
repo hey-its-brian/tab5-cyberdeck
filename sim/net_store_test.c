@@ -73,20 +73,29 @@ bool hal_cfg_get_blob(const char *key, void *out, size_t *len)
     return true;
 }
 
-void hal_cfg_set_blob(const char *key, const void *data, size_t len)
+static bool s_fail_blob_write;
+
+bool hal_cfg_set_blob(const char *key, const void *data, size_t len)
 {
+    if (s_fail_blob_write) return false;
     int i = slot(key, data != NULL);
-    if (i < 0) return;
+    if (i < 0) return false;
     if (data) {
+        if (len > sizeof(s_kv[i].blob)) return false;
         memcpy(s_kv[i].blob, data, len);
         s_kv[i].blob_len = len;
         s_kv[i].has_blob = true;
     } else {
         s_kv[i].has_blob = false;
     }
+    return true;
 }
 
-static void nvs_reset(void) { memset(s_kv, 0, sizeof(s_kv)); }
+static void nvs_reset(void)
+{
+    memset(s_kv, 0, sizeof(s_kv));
+    s_fail_blob_write = false;
+}
 
 static void set_legacy(const char *ssid, const char *pass)
 {
@@ -219,6 +228,24 @@ int main(void)
     CHECK(count() == 0);
     CHECK(net_saved_upsert("Fresh", "freshpass"));  /* and the next save makes it valid again */
     CHECK(count() == 1 && net_saved_find("Fresh", NULL, 0));
+
+    /* write_failure_propagates: NVS rejection fails upsert, update, remove */
+    s_fail_blob_write = true;
+    CHECK(!net_saved_upsert("Another", "pw"));
+    CHECK(!net_saved_update("Fresh", "Fresh", "newpw"));
+    CHECK(!net_saved_remove("Fresh"));
+    s_fail_blob_write = false;
+    CHECK(count() == 1 && net_saved_find("Fresh", pass, sizeof(pass)) && strcmp(pass, "freshpass") == 0);
+
+    /* old_password_bytes_cleared: shorter/empty replacement leaves no tail in the blob */
+    CHECK(net_saved_upsert("Fresh", "super-secret-long-password"));
+    CHECK(net_saved_upsert("Fresh", "ok"));
+    CHECK(net_saved_list(list, 1) == 1);
+    for (size_t k = 3; k < sizeof(list[0].pass); k++) CHECK(list[0].pass[k] == '\0');
+    CHECK(net_saved_update("Fresh", "Fresh", "another-secret-long-password"));
+    CHECK(net_saved_update("Fresh", "Fresh", ""));
+    CHECK(net_saved_list(list, 1) == 1);
+    for (size_t k = 0; k < sizeof(list[0].pass); k++) CHECK(list[0].pass[k] == '\0');
 
     printf("%s (%d failures)\n", s_fail ? "FAIL" : "PASS", s_fail);
     return s_fail ? 1 : 0;

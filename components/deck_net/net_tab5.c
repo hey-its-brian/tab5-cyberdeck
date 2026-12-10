@@ -269,18 +269,19 @@ int net_bars(void)
     return r > -55 ? 4 : r > -65 ? 3 : r > -75 ? 2 : 1;
 }
 
-void net_connect(const char *ssid, const char *pass)
+bool net_connect(const char *ssid, const char *pass)
 {
     hal_cfg_set_str("wifi_ssid", ssid);
     hal_cfg_set_str("wifi_pass", pass);
-    net_saved_upsert(ssid, pass); /* remembered for the next network that needs it */
+    bool saved = net_saved_upsert(ssid, pass); /* remembered for the next network that needs it */
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
-    if (!s_ready) return; /* net_task applies it once the radio is up */
+    if (!s_ready) return saved; /* net_task applies it once the radio is up */
     s_fails = 0;
     s_state = NET_CONNECTING;
     esp_wifi_disconnect();
     apply_config(ssid, pass);
     esp_wifi_connect();
+    return saved;
 }
 
 void net_forget(void)

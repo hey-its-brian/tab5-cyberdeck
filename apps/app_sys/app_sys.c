@@ -37,6 +37,8 @@ typedef struct {
     lv_obj_t *net_ip;
     lv_obj_t *net_signal;
     lv_obj_t *join_btn;
+    lv_obj_t *scan_btn;
+    const char *scan_btn_label;
     lv_obj_t *tz_val;
     lv_obj_t *ntp;
     lv_timer_t *scan_poll;
@@ -328,23 +330,64 @@ static net_ap_t s_aps[SCAN_SHOW];
 static int s_ap_count;
 static char s_join_ssid[33];
 
+static void rebuild_saved(void);
+static void refuse(const char *why);
+
+static void join_connect(const char *ssid, const char *pass)
+{
+    bool saved = net_connect(ssid, pass);
+    rebuild_saved();
+    if (!saved) {
+        char why[160];
+        snprintf(why, sizeof(why),
+                 "Connecting to %s, but it was not added to NETWORKS (list full at %d or storage error).",
+                 ssid, NET_SAVED_MAX);
+        refuse(why);
+    }
+}
+
 static void password_entered(const char *text, void *ud)
 {
     (void)ud;
-    if (text) net_connect(s_join_ssid, text);
+    if (text) join_connect(s_join_ssid, text);
 }
 
-/* Joins s_join_ssid. A network the deck has joined before uses its saved
- * password, so nothing is asked; otherwise a secured one asks for it. */
-static void join_selected(bool secured)
+static void open_replace_confirmed(bool yes, void *ud)
+{
+    (void)ud;
+    if (yes) join_connect(s_join_ssid, "");
+}
+
+typedef enum { SEC_OPEN, SEC_LOCKED, SEC_UNKNOWN } join_sec_t;
+
+/* Joins s_join_ssid. For a scanned network, a saved credential is only reused
+ * when it matches the AP's current security mode; manually entered SSIDs have
+ * an unknown security mode, so any saved credential is reused as-is. */
+static void join_selected(join_sec_t sec)
 {
     char pass[NET_PASS_MAX + 2];
-    if (net_saved_find(s_join_ssid, pass, sizeof(pass))) {
-        net_connect(s_join_ssid, pass);
-    } else if (secured) {
-        deck_modal_password(s_join_ssid, password_entered, NULL);
+    if (sec == SEC_OPEN) {
+        if (net_saved_find(s_join_ssid, pass, sizeof(pass)) && pass[0] != '\0') {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "%s is open, but a password is saved for it. Join as open and replace the saved password?",
+                     s_join_ssid);
+            deck_modal_confirm_danger("OPEN NETWORK", msg, "JOIN OPEN", open_replace_confirmed, NULL);
+        } else {
+            join_connect(s_join_ssid, "");
+        }
+    } else if (sec == SEC_LOCKED) {
+        if (net_saved_find(s_join_ssid, pass, sizeof(pass)) && pass[0] != '\0') {
+            join_connect(s_join_ssid, pass);
+        } else {
+            deck_modal_password(s_join_ssid, password_entered, NULL);
+        }
     } else {
-        net_connect(s_join_ssid, "");
+        if (net_saved_find(s_join_ssid, pass, sizeof(pass))) {
+            join_connect(s_join_ssid, pass);
+        } else {
+            deck_modal_password(s_join_ssid, password_entered, NULL);
+        }
     }
 }
 
@@ -353,7 +396,7 @@ static void other_ssid_entered(const char *text, void *ud)
     (void)ud;
     if (text == NULL || text[0] == '\0') return;
     snprintf(s_join_ssid, sizeof(s_join_ssid), "%s", text);
-    join_selected(true);
+    join_selected(SEC_UNKNOWN);
 }
 
 static void network_picked(int index, void *ud)
@@ -365,22 +408,29 @@ static void network_picked(int index, void *ud)
         return;
     }
     snprintf(s_join_ssid, sizeof(s_join_ssid), "%s", s_aps[index].ssid);
-    join_selected(s_aps[index].secure);
+    join_selected(s_aps[index].secure ? SEC_LOCKED : SEC_OPEN);
 }
 
 static void scan_poll(lv_timer_t *t)
 {
     if (!net_scan_done()) return;
+    if (s_ui.scan_btn) {
+        lv_label_set_text(lv_obj_get_child(s_ui.scan_btn, 0), s_ui.scan_btn_label ? s_ui.scan_btn_label : "JOIN");
+        s_ui.scan_btn = NULL;
+    }
+    /* Do not clobber an active dialog (e.g. ADD/EDIT/REMOVE); wait until it closes. */
+    if (deck_modal_active() || s_ui.modal != NULL) return;
     lv_timer_delete(t);
     s_ui.scan_poll = NULL;
-    if (s_ui.join_btn) lv_label_set_text(lv_obj_get_child(s_ui.join_btn, 0), "JOIN");
 
     s_ap_count = (int)net_scan_results(s_aps, SCAN_SHOW);
     static char rows[SCAN_SHOW + 1][64];
     const char *items[SCAN_SHOW + 1];
     for (int i = 0; i < s_ap_count; i++) {
         int bars = s_aps[i].rssi > -55 ? 4 : s_aps[i].rssi > -65 ? 3 : s_aps[i].rssi > -75 ? 2 : 1;
-        bool saved = net_saved_find(s_aps[i].ssid, NULL, 0);
+        char pass[NET_PASS_MAX + 2] = "";
+        bool saved = net_saved_find(s_aps[i].ssid, pass, sizeof(pass)) &&
+                     (s_aps[i].secure ? pass[0] != '\0' : pass[0] == '\0');
         snprintf(rows[i], sizeof(rows[i]), "%-32.32s %-5s %.*s", s_aps[i].ssid,
                  saved ? "SAVED" : s_aps[i].secure ? "LOCK" : "OPEN", bars, "||||");
         items[i] = rows[i];
@@ -392,13 +442,16 @@ static void scan_poll(lv_timer_t *t)
 
 static void join_clicked(lv_event_t *e)
 {
-    (void)e;
+    lv_obj_t *btn       = lv_event_get_target_obj(e);
+    const char *resting = (const char *)lv_event_get_user_data(e);
     if (s_ui.scan_poll) return;
     if (!net_scan_start()) {
-        lv_label_set_text(lv_obj_get_child(s_ui.join_btn, 0), "NO RADIO");
+        lv_label_set_text(lv_obj_get_child(btn, 0), "NO RADIO");
         return;
     }
-    lv_label_set_text(lv_obj_get_child(s_ui.join_btn, 0), "SCANNING");
+    s_ui.scan_btn       = btn;
+    s_ui.scan_btn_label = resting ? resting : "JOIN";
+    lv_label_set_text(lv_obj_get_child(btn, 0), "SCANNING");
     s_ui.scan_poll = lv_timer_create(scan_poll, 100, NULL);
 }
 
@@ -412,9 +465,11 @@ static void forget_clicked(lv_event_t *e)
 {
     (void)e;
     if (net_ssid()[0] == '\0') return;
-    char msg[96];
-    snprintf(msg, sizeof(msg), "Forget %s? The deck will stop joining it.", net_ssid());
-    deck_modal_confirm("FORGET NETWORK", msg, "FORGET", forget_confirmed, NULL);
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+             "Disconnect from %s? The deck will stop joining it on boot; its saved password stays in NETWORKS.",
+             net_ssid());
+    deck_modal_confirm("DISCONNECT", msg, "DISCONNECT", forget_confirmed, NULL);
 }
 
 static void tz_picked(int index, void *ud)
@@ -529,12 +584,15 @@ static void saved_row(int i)
     lv_obj_t *rm = small_button(row, "REMOVE", saved_remove_clicked, n);
     lv_obj_set_width(rm, 140);
     lv_obj_align(rm, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_flag(rm, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_t *ed = small_button(row, "EDIT", saved_edit_clicked, n);
     lv_obj_set_width(ed, 140);
     lv_obj_align_to(ed, rm, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    lv_obj_add_flag(ed, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_t *cn = small_button(row, "CONNECT", saved_connect_clicked, n);
     lv_obj_set_width(cn, 160);
     lv_obj_align_to(cn, ed, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    lv_obj_add_flag(cn, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
 }
 
 static void rebuild_saved(void)
@@ -575,12 +633,22 @@ static void saved_connect_clicked(lv_event_t *e)
     refresh_saved_status();
 }
 
+static bool is_boot_or_active(const char *ssid)
+{
+    if (net_ssid()[0] && strcmp(net_ssid(), ssid) == 0) return true;
+    char boot[NET_SSID_MAX + 1] = "";
+    return hal_cfg_get_str("wifi_ssid", boot, sizeof(boot)) && strcmp(boot, ssid) == 0;
+}
+
 static void saved_remove_answer(bool yes, void *ud)
 {
     (void)ud;
     if (!yes) return;
-    bool active = net_ssid()[0] && strcmp(net_ssid(), s_ui.net_target) == 0;
-    net_saved_remove(s_ui.net_target);
+    bool active = is_boot_or_active(s_ui.net_target);
+    if (!net_saved_remove(s_ui.net_target)) {
+        refuse("Could not remove network: settings storage write failed.");
+        return;
+    }
     if (active) net_forget();
     saved_changed();
 }
@@ -598,9 +666,9 @@ static void edit_password_entered(const char *text, void *ud)
 {
     (void)ud;
     if (text == NULL) return;
-    bool active = net_ssid()[0] && strcmp(net_ssid(), s_ui.net_target) == 0;
+    bool active = is_boot_or_active(s_ui.net_target);
     if (!net_saved_update(s_ui.net_target, s_ui.net_name, text)) {
-        refuse("Not saved: another saved network already has that name, or the password is over 63 characters.");
+        refuse("Not saved: duplicate name, password over 63 characters, or storage write failed.");
         return;
     }
     if (active) net_connect(s_ui.net_name, text); /* the deck is on it: rejoin with what was saved */
@@ -632,9 +700,14 @@ static void add_password_entered(const char *text, void *ud)
 {
     (void)ud;
     if (text == NULL) return;
+    if (net_saved_find(s_ui.net_name, NULL, 0)) {
+        refuse("Not saved: that network is already in the list. Use EDIT to change its password.");
+        return;
+    }
     if (!net_saved_upsert(s_ui.net_name, text)) {
-        char why[128];
-        snprintf(why, sizeof(why), "Not saved: the list holds %d networks, and a password is %d characters at most.",
+        char why[160];
+        snprintf(why, sizeof(why),
+                 "Not saved: the list holds %d networks, passwords are %d characters at most, or storage write failed.",
                  NET_SAVED_MAX, NET_PASS_MAX);
         refuse(why);
         return;
@@ -648,6 +721,10 @@ static void add_name_entered(const char *text, void *ud)
     if (text == NULL || text[0] == '\0') return;
     if (!fits_ssid(text)) {
         refuse("Not saved: a network name is 32 characters at most.");
+        return;
+    }
+    if (net_saved_find(text, NULL, 0)) {
+        refuse("Not saved: that network is already in the list. Use EDIT to change its password.");
         return;
     }
     snprintf(s_ui.net_name, sizeof(s_ui.net_name), "%s", text);
@@ -675,7 +752,7 @@ static void build_networks(lv_obj_t *page)
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(bar, 12, 0);
     s_ui.net_add = small_button(bar, "ADD", add_clicked, NULL);
-    small_button(bar, "SCAN & JOIN", join_clicked, NULL);
+    small_button(bar, "SCAN & JOIN", join_clicked, "SCAN & JOIN");
 
     s_ui.net_list = deck_box(list);
     lv_obj_set_width(s_ui.net_list, LV_PCT(100));
@@ -1127,8 +1204,8 @@ static bool start(deck_app_t *self, lv_obj_t *parent)
     lv_obj_set_flex_flow(nb, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(nb, 12, 0);
     lv_obj_set_style_margin_top(nb, 4, 0);
-    s_ui.join_btn = small_button(nb, "JOIN", join_clicked, NULL);
-    small_button(nb, "FORGET", forget_clicked, NULL);
+    s_ui.join_btn = small_button(nb, "JOIN", join_clicked, "JOIN");
+    small_button(nb, "DISCONNECT", forget_clicked, NULL);
 
     lv_obj_t *ts = deck_section(mid, "TIME");
     lv_obj_set_style_margin_top(ts, 8, 0);

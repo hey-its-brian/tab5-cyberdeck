@@ -153,22 +153,24 @@ bool hal_cfg_get_blob(const char *key, void *out, size_t *len)
     return true;
 }
 
-void hal_cfg_set_blob(const char *key, const void *data, size_t len)
+bool hal_cfg_set_blob(const char *key, const void *data, size_t len)
 {
     int i = blob_slot(key);
-    if (data == NULL || len > SIM_BLOB_MAX) {
+    if (data == NULL) {
         if (i >= 0) s_blob[i].key[0] = '\0';
-        return;
+        return true;
     }
+    if (len > SIM_BLOB_MAX) return false;
     if (i < 0) {
         for (int j = 0; j < SIM_BLOBS && i < 0; j++) {
             if (!s_blob[j].key[0]) i = j;
         }
-        if (i < 0) return; /* out of sim slots */
+        if (i < 0) return false; /* out of sim slots */
         snprintf(s_blob[i].key, sizeof(s_blob[i].key), "%s", key);
     }
     memcpy(s_blob[i].data, data, len);
     s_blob[i].len = len;
+    return true;
 }
 
 bool hal_cfg_encrypted(void) { return false; }

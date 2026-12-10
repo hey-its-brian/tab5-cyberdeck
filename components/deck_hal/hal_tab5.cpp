@@ -666,15 +666,12 @@ bool hal_cfg_get_blob(const char *key, void *out, size_t *len)
     return s_nvs_ok && nvs_get_blob(s_nvs, key, out, len) == ESP_OK;
 }
 
-void hal_cfg_set_blob(const char *key, const void *data, size_t len)
+bool hal_cfg_set_blob(const char *key, const void *data, size_t len)
 {
-    if (!s_nvs_ok) return;
-    if (data) {
-        nvs_set_blob(s_nvs, key, data, len);
-    } else {
-        nvs_erase_key(s_nvs, key);
-    }
-    nvs_commit(s_nvs);
+    if (!s_nvs_ok) return false;
+    esp_err_t err = data ? nvs_set_blob(s_nvs, key, data, len) : nvs_erase_key(s_nvs, key);
+    if (err != ESP_OK && !(data == NULL && err == ESP_ERR_NVS_NOT_FOUND)) return false;
+    return nvs_commit(s_nvs) == ESP_OK;
 }
 
 int32_t hal_cfg_get_i32(const char *key, int32_t def)

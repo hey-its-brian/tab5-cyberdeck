@@ -41,8 +41,10 @@ int         net_rssi(void);        /* dBm, 0 when not connected */
 int         net_bars(void);        /* 0..4 */
 
 /* Save credentials and (re)connect. `pass` may be "" for open networks.
- * The network is also remembered in the saved list (net_saved_upsert). */
-void net_connect(const char *ssid, const char *pass);
+ * The network is also remembered in the saved list (net_saved_upsert);
+ * returns false if the saved list could not store it (e.g. full or NVS
+ * write failed), though the connection still starts. */
+bool net_connect(const char *ssid, const char *pass);
 void net_forget(void);
 
 /* Saved networks: every SSID the deck has joined, with its password, kept

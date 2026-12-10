@@ -41,7 +41,7 @@ static int index_of(const saved_blob_t *b, const char *ssid)
     return -1;
 }
 
-static bool save(const saved_blob_t *b) { hal_cfg_set_blob(SAVED_KEY, b, sizeof(*b)); return true; }
+static bool save(const saved_blob_t *b) { return hal_cfg_set_blob(SAVED_KEY, b, sizeof(*b)); }
 
 /* Fills `b` from NVS. A missing or unreadable blob reads as an empty list
  * (an unreadable one is overwritten by the next save). */
@@ -100,8 +100,10 @@ bool net_saved_upsert(const char *ssid, const char *pass)
     if (i < 0) {
         if (b.count >= NET_SAVED_MAX) return false;
         i = b.count++;
+        memset(b.entry[i].ssid, 0, sizeof(b.entry[i].ssid));
         snprintf(b.entry[i].ssid, sizeof(b.entry[i].ssid), "%s", ssid);
     }
+    memset(b.entry[i].pass, 0, sizeof(b.entry[i].pass));
     snprintf(b.entry[i].pass, sizeof(b.entry[i].pass), "%s", pass);
     b.magic   = SAVED_MAGIC;
     b.version = SAVED_VERSION;
@@ -116,7 +118,9 @@ bool net_saved_update(const char *old_ssid, const char *new_ssid, const char *pa
     int i = index_of(&b, old_ssid);
     if (i < 0) return false;
     if (strcmp(old_ssid, new_ssid) != 0 && index_of(&b, new_ssid) >= 0) return false;
+    memset(b.entry[i].ssid, 0, sizeof(b.entry[i].ssid));
     snprintf(b.entry[i].ssid, sizeof(b.entry[i].ssid), "%s", new_ssid);
+    memset(b.entry[i].pass, 0, sizeof(b.entry[i].pass));
     snprintf(b.entry[i].pass, sizeof(b.entry[i].pass), "%s", pass);
     return save(&b);
 }
