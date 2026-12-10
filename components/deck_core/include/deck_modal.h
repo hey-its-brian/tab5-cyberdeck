@@ -19,6 +19,8 @@ typedef void (*deck_confirm_cb_t)(bool yes, void *user);
 void deck_modal_prompt(const char *title, const char *initial, deck_prompt_cb_t cb, void *user);
 /* Same, with the text masked (passwords). */
 void deck_modal_password(const char *title, deck_prompt_cb_t cb, void *user);
+/* Same, starting with `initial` in the masked field (editing a saved password). */
+void deck_modal_password_with(const char *title, const char *initial, deck_prompt_cb_t cb, void *user);
 
 /* Pick one of `count` rows; `index` is -1 when cancelled. Items are copied. */
 typedef void (*deck_list_cb_t)(int index, void *user);

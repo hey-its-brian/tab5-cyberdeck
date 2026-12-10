@@ -64,18 +64,21 @@ const char *net_ip(void) { return net_state() == NET_CONNECTED ? "192.168.1.77" 
 int net_rssi(void) { return net_state() == NET_CONNECTED ? -52 : 0; }
 int net_bars(void) { return net_state() == NET_CONNECTED ? 4 : 0; }
 
-void net_connect(const char *ssid, const char *pass)
+bool net_connect(const char *ssid, const char *pass)
 {
     hal_cfg_set_str("wifi_ssid", ssid);
     hal_cfg_set_str("wifi_pass", pass);
+    bool saved = net_saved_upsert(ssid, pass);
     snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
     s_state      = NET_CONNECTING;
     s_connect_at = lv_tick_get();
+    return saved;
 }
 
 void net_forget(void)
 {
     hal_cfg_set_str("wifi_ssid", NULL);
+    hal_cfg_set_str("wifi_pass", NULL);
     s_ssid[0] = '\0';
     s_state   = NET_IDLE;
 }

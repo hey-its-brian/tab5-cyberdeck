@@ -123,31 +123,54 @@ void hal_cfg_set_str(const char *key, const char *value)
     }
 }
 
-/* One blob slot is enough for the simulator (nothing uses more). */
-static char s_blob_key[16];
-static unsigned char s_blob[4096];
-static size_t s_blob_len;
+/* A few blob slots, one per key (the device keeps any number in NVS; the
+ * saved Wi-Fi list and the Sentinel lists must not evict each other). */
+#define SIM_BLOBS    6
+#define SIM_BLOB_MAX 4096
+static struct {
+    char          key[16];
+    unsigned char data[SIM_BLOB_MAX];
+    size_t        len;
+} s_blob[SIM_BLOBS];
+
+static int blob_slot(const char *key)
+{
+    for (int i = 0; i < SIM_BLOBS; i++) {
+        if (s_blob[i].key[0] && strcmp(s_blob[i].key, key) == 0) return i;
+    }
+    return -1;
+}
 
 bool hal_cfg_get_blob(const char *key, void *out, size_t *len)
 {
-    if (!s_blob_key[0] || strcmp(s_blob_key, key) != 0) return false;
+    int i = blob_slot(key);
+    if (i < 0) return false;
     if (out) {
-        if (*len < s_blob_len) return false;
-        memcpy(out, s_blob, s_blob_len);
+        if (*len < s_blob[i].len) return false;
+        memcpy(out, s_blob[i].data, s_blob[i].len);
     }
-    *len = s_blob_len;
+    *len = s_blob[i].len;
     return true;
 }
 
-void hal_cfg_set_blob(const char *key, const void *data, size_t len)
+bool hal_cfg_set_blob(const char *key, const void *data, size_t len)
 {
-    if (data == NULL || len > sizeof(s_blob)) {
-        if (strcmp(s_blob_key, key) == 0) s_blob_key[0] = '\0';
-        return;
+    int i = blob_slot(key);
+    if (data == NULL) {
+        if (i >= 0) s_blob[i].key[0] = '\0';
+        return true;
     }
-    snprintf(s_blob_key, sizeof(s_blob_key), "%s", key);
-    memcpy(s_blob, data, len);
-    s_blob_len = len;
+    if (len > SIM_BLOB_MAX) return false;
+    if (i < 0) {
+        for (int j = 0; j < SIM_BLOBS && i < 0; j++) {
+            if (!s_blob[j].key[0]) i = j;
+        }
+        if (i < 0) return false; /* out of sim slots */
+        snprintf(s_blob[i].key, sizeof(s_blob[i].key), "%s", key);
+    }
+    memcpy(s_blob[i].data, data, len);
+    s_blob[i].len = len;
+    return true;
 }
 
 bool hal_cfg_encrypted(void) { return false; }

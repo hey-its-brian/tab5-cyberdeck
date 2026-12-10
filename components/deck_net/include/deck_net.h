@@ -40,9 +40,38 @@ const char *net_ip(void);          /* "" until connected */
 int         net_rssi(void);        /* dBm, 0 when not connected */
 int         net_bars(void);        /* 0..4 */
 
-/* Save credentials and (re)connect. `pass` may be "" for open networks. */
-void net_connect(const char *ssid, const char *pass);
+/* Save credentials and (re)connect. `pass` may be "" for open networks.
+ * The network is also remembered in the saved list (net_saved_upsert);
+ * returns false if the saved list could not store it (e.g. full or NVS
+ * write failed), though the connection still starts. */
+bool net_connect(const char *ssid, const char *pass);
 void net_forget(void);
+
+/* Saved networks: every SSID the deck has joined, with its password, kept
+ * in NVS across boots. net_forget() only stops joining the active network;
+ * the saved entry stays. Settings edits this list. Call from the LVGL task. */
+#define NET_SAVED_MAX 16
+#define NET_SSID_MAX  32 /* 802.11 limit, not counting the NUL */
+#define NET_PASS_MAX  63 /* WPA2/3 passphrase limit; "" for open networks */
+
+typedef struct {
+    char ssid[NET_SSID_MAX + 1];
+    char pass[NET_PASS_MAX + 2];
+} net_saved_t;
+
+/* Copies up to `max` entries, in the order they were added. */
+size_t net_saved_list(net_saved_t *out, size_t max);
+/* Looks up an SSID (case-sensitive, as 802.11 is); copies the password
+ * into `pass` when `pass` is not NULL. */
+bool   net_saved_find(const char *ssid, char *pass, size_t pass_len);
+/* Adds the network, or replaces the password if the SSID is already saved.
+ * False when the SSID or password is invalid or the list is full. */
+bool   net_saved_upsert(const char *ssid, const char *pass);
+/* Renames `old_ssid` to `new_ssid` and sets its password. False when
+ * `old_ssid` is not saved or `new_ssid` is already another entry. */
+bool   net_saved_update(const char *old_ssid, const char *new_ssid, const char *pass);
+/* Drops the entry. False when it was not saved. */
+bool   net_saved_remove(const char *ssid);
 
 /* Every access point the last scan heard, one per BSSID (NET TOOLS). */
 typedef struct {
