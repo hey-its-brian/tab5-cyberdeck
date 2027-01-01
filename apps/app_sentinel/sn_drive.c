@@ -238,7 +238,7 @@ static void status(const sentinel_state_t *st, char *line, size_t n, sn_level_t 
 
 const sn_screen_t sn_drive_screen = {
     .name    = "WARDRIVE",
-    .purpose = "Record what is heard, with its position, as you move.", .quote = "We're on a mission from God.", /* The Blues Brothers */
+    .purpose = "Record what is heard, with its position, as you move.",
     .icon    = ICON_PIN,
     .flags   = SN_BOARD | SN_KEEP_TOOL, /* a drive outlives the link: the screen stays and says NO LINK */
     .build   = build,

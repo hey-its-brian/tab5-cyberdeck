@@ -1,7 +1,8 @@
 /*
- * SENTINEL > OFFENSIVE: the tools that transmit. Entering this area asks
- * first and takes the board's arm lease (sn_frame.c); leaving it, by any
- * route, gives the lease back. The board checks the lease itself before it
+ * SENTINEL > WI-FI > TRANSMIT: the tools that transmit. The first one
+ * opened in a visit asks once, and while one is open the deck holds the
+ * board's arm lease (sn_frame.c); leaving it, by any route, gives the lease
+ * back. The board checks the lease itself before it
  * transmits anything: these screens cannot talk it into it.
  *
  *   HONEYPOT    an open access point with a name you choose and nothing
@@ -53,7 +54,7 @@ static void render(void)
         sn_set(s_hp.v[0], g_pal.text, "Transmitting as \"%s\" on channel %u.", s_hp.ssid, s_hp.ch);
         sn_set(s_hp.joins, lv_color_white(), "%u", st->hpot_joins);
         sn_set(s_hp.v[1], g_pal.text, "DEVICES THAT JOINED.   %u JOINED NOW.", st->hpot_stations);
-        sn_set(s_hp.v[2], g_pal.label, "Each join is a warning in the LOG, with the device's address.");
+        sn_set(s_hp.v[2], g_pal.label, "Each join is a warning in WATCH, with the device's address.");
     } else {
         if (!s_hp.wanted) sn_set(s_hp.state, g_pal.text, "OFF AIR");
         else sn_set(s_hp.state, g_pal.warn, sentinel_armed(st) ? "STARTING..." : "WAITING FOR THE BOARD TO ARM");
@@ -62,7 +63,7 @@ static void render(void)
         sn_set(s_hp.v[1], g_pal.label, "DEVICES THAT JOINED.");
         sn_set(s_hp.v[2], g_pal.label, "Nothing is being transmitted.");
     }
-    deck_notice_set_flag(on ? "ON AIR" : "OFFENSIVE");
+    deck_notice_set_flag(on ? "ON AIR" : NULL);
     /* It went off the air without being asked to here: the board's lease ran out. Stop wanting it. */
     if (on) s_hp.seen_on = true;
     if (s_hp.wanted && s_hp.seen_on && !on) {
@@ -153,7 +154,7 @@ static void destroy(void)
     s_hp.timer  = NULL;
     s_hp.wanted = false;
     sentinel_tool("watch"); /* off the air: it is not something to forget running */
-    if (sn_mode() == SN_OFFENSIVE) deck_notice_set_flag("OFFENSIVE");
+    deck_notice_set_flag(NULL);
 }
 
 
@@ -317,7 +318,7 @@ static void run_render(void)
         sn_set(s_dt.v[0], g_pal.text, "%s", s_dt.refused);
     } else if (st->txd_ms) {
         sn_set(s_dt.state, g_pal.ok, "SENT %u OF %u", st->txd_sent, st->txd_asked);
-        sn_set(s_dt.v[0], g_pal.text, "Look in the LOG: the deauth detector should have a row of its own from the same moment.");
+        sn_set(s_dt.v[0], g_pal.text, "Look in WATCH: the deauth detector should have a row of its own from the same moment.");
     } else if (s_dt.asked) {
         sn_set(s_dt.state, g_pal.live, "SENDING...");
         sn_set(s_dt.v[0], g_pal.label, "About a sixth of a second.");
@@ -432,12 +433,12 @@ static void menu_status(const sentinel_state_t *st, char *line, size_t n, sn_lev
 {
     (void)st;
     (void)level;
-    snprintf(line, n, "%s", sn_mode() == SN_OFFENSIVE ? "YOU ARE IN OFFENSIVE MODE" : "TOOLS THAT TRANSMIT.\nASKS BEFORE ENTERING.");
+    snprintf(line, n, "%s", "HONEYPOT, DEAUTH TEST. ONLY ON EQUIPMENT THAT IS YOURS TO TEST.");
 }
 
 static const sn_screen_t s_honeypot = {
     .name    = "HONEYPOT",
-    .purpose = "Which devices would join a network with this name?", .quote = "It's a trap!", /* Return of the Jedi */
+    .purpose = "Which devices would join a network with this name?",
     .icon    = ICON_WIFI,
     .flags   = SN_BOARD,
     .build   = build,
@@ -447,7 +448,6 @@ static const sn_screen_t s_honeypot = {
 static const sn_screen_t s_deauth = {
     .name    = "DEAUTH TEST",
     .purpose = "Make your own deauth detector fire, on one client you choose.",
-    .quote   = "I'm going to allow that.", /* The Big Lebowski */
     .icon    = ICON_BOLT,
     .flags   = SN_BOARD,
     .build   = deauth_build,
@@ -459,11 +459,11 @@ static const sn_screen_t s_deauth = {
 
 static const sn_screen_t *const s_kids[] = {&s_honeypot, &s_deauth};
 
-const sn_screen_t sn_offense_menu = {
-    .name    = "OFFENSIVE",
-    .purpose = "Tools that transmit. Only on equipment that is yours to test.", .quote = "Shiny. Let's be bad guys.", /* Serenity */
+const sn_screen_t sn_transmit_menu = {
+    .name    = "TRANSMIT",
+    .purpose = "Tools that transmit. Only on equipment that is yours to test.",
     .icon    = ICON_BOLT,
-    .flags   = SN_OFFENSE,
+    .flags   = SN_TRANSMIT,
     .kids    = s_kids,
     .nkids   = 2,
     .status  = menu_status,

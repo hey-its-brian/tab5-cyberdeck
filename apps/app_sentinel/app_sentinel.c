@@ -1,13 +1,16 @@
 /*
- * SENTINEL: everything the deck knows about the air and the network round
- * it, as one module. It took over from two (RF WATCH, the radio board's
- * tools, and NET TOOLS, the deck's own Wi-Fi) and makes no distinction
- * between them: screens are grouped by what they are for, not by which
- * radio answers.
+ * SENTINEL: a research instrument for the radio world around you, that
+ * keeps watch while you use the rest of the deck. One module with two tabs,
+ * after M5MonsterC5-Tab5's transport tabs:
  *
- * It opens on a page of tiles, always in DEFENSIVE. Each tile leads to a
- * screen that does one job, or to another page of tiles. The frame round
- * every screen is in sn_frame.c; the screens are in one file per area.
+ *   INTERNAL   what the deck's own Wi-Fi can do: networks in range, ping,
+ *              DNS, traceroute, port check, LAN devices, speed test
+ *   SENTINEL   everything on the radio board: WATCH, WI-FI, BLUETOOTH,
+ *              SUB-GHZ, WARDRIVE, SITE SURVEY, BOARD
+ *
+ * Each tab opens on a list; each row leads to a screen that does one job,
+ * or to another list. The frame round every screen is in sn_frame.c; the
+ * screens are in one file per area.
  *
  * The radio board (a Stamp C5 with a CC1101, an nRF24 and a GPS on the
  * M5-Bus) is switched on and off on BOARD > RADIO BOARD. While it is on it
@@ -15,9 +18,10 @@
  * turns its warnings into notices (the status bar count and a banner) that
  * reach the user in any app.
  *
- * OFFENSIVE is the area of tools that transmit. Entering it asks first and
- * takes the node's arm lease; leaving it by any route (BACK, another app,
- * the screen sleeping, the board switched off) drops the lease.
+ * WI-FI > TRANSMIT holds the tools that transmit. The first one opened in a
+ * visit asks once; while one is open the deck holds the node's arm lease,
+ * and leaving it by any route (BACK, another tab or app, the screen
+ * sleeping, the board switched off) drops the lease.
  */
 #include "app_sentinel.h"
 
@@ -36,17 +40,28 @@
 
 static deck_app_t s_app;
 
-/* ---- The home page --------------------------------------------------------- */
+/* ---- The two tabs' first pages -------------------------------------------- */
 
-static const sn_screen_t *const s_home_kids[] = {
-    &sn_wifi_menu, &sn_ble_menu, &sn_spectrum_menu, &sn_net_menu, &sn_drive_screen, &sn_log_screen, &sn_board_menu, &sn_offense_menu,
+static const sn_screen_t *const s_internal_kids[] = {
+    &sn_own_networks_screen, &sn_ping_screen, &sn_dns_screen, &sn_trace_screen, &sn_port_screen, &sn_lan_screen, &sn_speed_screen,
 };
 
-static const sn_screen_t s_home = {
+static const sn_screen_t s_internal = {
+    .name    = "INTERNAL",
+    .purpose = "The deck's own Wi-Fi: the networks it sees and the one it has joined. No board needed.",
+    .kids    = s_internal_kids,
+    .nkids   = (int)(sizeof(s_internal_kids) / sizeof(s_internal_kids[0])),
+};
+
+static const sn_screen_t *const s_sentinel_kids[] = {
+    &sn_log_screen, &sn_wifi_menu, &sn_ble_menu, &sn_subghz_menu, &sn_drive_screen, &sn_survey_screen, &sn_board_menu,
+};
+
+static const sn_screen_t s_sentinel = {
     .name    = "SENTINEL",
-    .purpose = "What is on the air and the network around you. Choose an area.",
-    .kids    = s_home_kids,
-    .nkids   = (int)(sizeof(s_home_kids) / sizeof(s_home_kids[0])),
+    .purpose = "What is on the air around you, heard by the radio board. Choose an area.",
+    .kids    = s_sentinel_kids,
+    .nkids   = (int)(sizeof(s_sentinel_kids) / sizeof(s_sentinel_kids[0])),
 };
 
 /* ---- The radio board's power ------------------------------------------------ */
@@ -71,7 +86,7 @@ static void board_apply(bool on)
             s_bg.timer    = lv_timer_create(bg_tick, 500, NULL);
         }
     } else {
-        sn_frame_exit("offensive mode ended: board switched off");
+        sn_frame_exit("transmit tools closed: board switched off");
         if (s_bg.timer) lv_timer_delete(s_bg.timer);
         s_bg.timer = NULL;
         sentinel_stop(); /* the unseen count stays: warnings clear when LOG shows them */
@@ -106,8 +121,8 @@ static void bg_tick(lv_timer_t *t)
         if (lvl != SN_NOTE) deck_notice_post(lvl == SN_ALERT ? DECK_NOTICE_ALERT : DECK_NOTICE_WARN, e->src, e->text, &s_app);
     }
 
-    /* A sleeping screen is an unattended deck: OFFENSIVE does not survive it. */
-    if (sn_mode() == SN_OFFENSIVE && (deck_shell_sleeping() || deck_saver_active())) sn_frame_offense_slept();
+    /* A sleeping screen is an unattended deck: a tool that transmits does not survive it. */
+    if (sn_armed() && (deck_shell_sleeping() || deck_saver_active())) sn_frame_slept();
 }
 
 /* ---- App callbacks ----------------------------------------------------------- */
@@ -117,8 +132,11 @@ static bool start(deck_app_t *self, lv_obj_t *parent)
     (void)self;
     /* Opened from a warning (the banner or the status bar's count): go to what was warned about. */
     bool from_warning = deck_notice_unseen() > 0;
-    sn_frame_start(parent, &s_home, &sn_log_screen);
-    if (from_warning) sn_open(&sn_log_screen);
+    sn_frame_start(parent, &s_internal, &s_sentinel, &sn_log_screen);
+    if (from_warning) {
+        sn_frame_tab(SN_TAB_SENTINEL);
+        sn_open(&sn_log_screen);
+    }
     return true;
 }
 
@@ -127,7 +145,7 @@ static bool start(deck_app_t *self, lv_obj_t *parent)
 static void leave(deck_app_t *self)
 {
     (void)self;
-    sn_frame_exit("offensive mode ended: left SENTINEL");
+    sn_frame_exit("transmit tools closed: left SENTINEL");
 }
 
 static void stop(deck_app_t *self)
@@ -217,12 +235,12 @@ static void enable(deck_app_t *self)
 
 static deck_app_t s_app = {
     .name     = "SENTINEL",
-    .tagline  = "AIR + NETWORK WATCH",
+    .tagline  = "RESEARCH + WATCH",
     .icon     = ICON_RADAR,
     .eta      = NULL,
     .hotkey   = HID_LETTER('X'),
     .id       = "sentinel",
-    .desc     = "Wi-Fi, Bluetooth, radio bands and network tools",
+    .desc     = "Network tools on the deck's Wi-Fi; Wi-Fi, Bluetooth, sub-GHz and wardriving on the radio board",
     .on_enable = enable,
     .on_start = start,
     .on_exit  = leave,

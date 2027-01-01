@@ -8,10 +8,11 @@
  *   DRONES        aircraft broadcasting Remote ID
  *   CAPTURE       record the frames in the air to a pcap file
  *
- * With the radio board linked, these listen with it: it hops all 38
- * channels while one of them is open, hears without sending, and runs the
- * detectors (see sentinel_wifimon.h). Without the board, NETWORKS falls
- * back to the deck's own Wi-Fi, which scans actively and knows less.
+ * These listen with the radio board: it hops all 38 channels while one of
+ * them is open, hears without sending, and runs the detectors (see
+ * sentinel_wifimon.h). The INTERNAL tab has its own NETWORKS, the same
+ * screen fed by the deck's own Wi-Fi, which scans actively, hears only
+ * 2.4 GHz and knows less.
  *
  * The capture screen here also serves BLUETOOTH > CAPTURE: the node streams
  * whichever radio its tool has.
@@ -127,11 +128,14 @@ static void mine_set(const char *mac, bool mine)
     hal_cfg_set_blob("wifi_mine", s_mine.n ? s_mine.addr : NULL, (size_t)s_mine.n * 6);
 }
 
+/* NETWORKS on the INTERNAL tab: the deck's own Wi-Fi only, board or no board. */
+static bool s_own;
+
 static void tick(lv_timer_t *t)
 {
     (void)t;
     sentinel_snapshot(&s_wf.st);
-    s_wf.board = sn_board_problem(&s_wf.st) == NULL;
+    s_wf.board = !s_own && sn_board_problem(&s_wf.st) == NULL;
     if (s_wf.board) sentinel_wifi_copy(&s_wf.w);
     if (s_wf.render) s_wf.render();
 }
@@ -144,9 +148,9 @@ static void begin(void (*render)(void), const char *tool)
     for (int s = 0; s < SENTINEL_WIFI_CHANNELS; s++) snprintf(s_wf.ch_text[s], sizeof(s_wf.ch_text[s]), "%u", sentinel_wifi_channel[s]);
     s_wf.sel_slot = 5; /* channel 6 */
     s_wf.render   = render;
-    sentinel_tool(tool);
+    if (!s_own) sentinel_tool(tool);
     sentinel_snapshot(&s_wf.st);
-    s_wf.board = sn_board_problem(&s_wf.st) == NULL;
+    s_wf.board = !s_own && sn_board_problem(&s_wf.st) == NULL;
     if (s_wf.board) sentinel_wifi_copy(&s_wf.w);
     s_wf.timer = lv_timer_create(tick, TICK_MS, NULL);
 }
@@ -162,6 +166,7 @@ static void end(void)
     memset(&s_wf.list, 0, sizeof(s_wf.list));
     if (s_wf.cap_wanted) cap_say_stopped(); /* leaving by any route stops a capture: say so, and where it went */
     s_wf.cap_wanted = false;
+    if (s_own) return; /* the deck's own scan asked nothing of the board */
     sentinel_capture(false); /* a capture and the radio belong to the screen that asked */
     sentinel_tool("watch");
 }
@@ -391,7 +396,18 @@ static void net_list_build(void)
 static void net_build(lv_obj_t *body)
 {
     (void)body;
+    s_own = false;
     begin(net_render, "wifi");
+    mine_load();
+    aps_pull();
+    net_list_build();
+}
+
+static void own_build(lv_obj_t *body)
+{
+    (void)body;
+    s_own = true;
+    begin(net_render, NULL);
     mine_load();
     aps_pull();
     net_list_build();
@@ -759,25 +775,26 @@ static void cap_ble_build(lv_obj_t *body)
 static void menu_status(const sentinel_state_t *st, char *line, size_t n, sn_level_t *level)
 {
     (void)level;
-    if (sn_board_problem(st)) snprintf(line, n, "The deck's own Wi-Fi can still list networks.");
+    if (sn_board_problem(st)) snprintf(line, n, "%s", sn_board_problem(st));
     else snprintf(line, n, "%u NETWORKS HEARD", (unsigned)st->wifi_total);
 }
 
-const sn_screen_t sn_networks_screen = {.name = "NETWORKS", .purpose = "The networks in range. Open one to see if it can be trusted.", .quote = "Speak, friend, and enter.", /* The Fellowship of the Ring */ .icon = ICON_WIFI, .build = net_build, .destroy = end, .key = net_key, .back = net_back};
-static const sn_screen_t s_chan  = {.name = "CHANNELS", .purpose = "How busy each Wi-Fi channel is, now and lately.", .quote = "Over the line!", /* The Big Lebowski */ .icon = ICON_GAUGE, .flags = SN_BOARD, .build = chan_build, .destroy = end};
-static const sn_screen_t s_best  = {.name = "BEST CHANNEL", .purpose = "Which of channels 1, 6 and 11 your own network should use.", .quote = "Be excellent to each other.", /* Bill & Ted's Excellent Adventure */ .icon = ICON_TOOLS, .flags = SN_BOARD, .build = best_build, .destroy = end};
-static const sn_screen_t s_drone = {.name = "DRONES", .purpose = "Aircraft announcing themselves nearby (Remote ID).", .quote = "Negative, Ghost Rider, the pattern is full.", /* Top Gun */ .icon = ICON_RADAR, .flags = SN_BOARD, .build = drone_build, .destroy = end};
-static const sn_screen_t s_cap   = {.name = "CAPTURE", .purpose = "Record the Wi-Fi frames in the air to a file.", .quote = "Never rat on your friends and always keep your mouth shut.", /* Goodfellas */ .icon = ICON_SD, .flags = SN_BOARD, .build = cap_wifi_build, .destroy = end, .hold = cap_hold};
+static const sn_screen_t s_networks = {.name = "NETWORKS", .purpose = "Every network the board hears, both bands. Open one to see if it can be trusted.", .icon = ICON_WIFI, .flags = SN_BOARD, .build = net_build, .destroy = end, .key = net_key, .back = net_back};
+const sn_screen_t sn_own_networks_screen = {.name = "NETWORKS", .purpose = "The networks the deck's own Wi-Fi can see (2.4 GHz). Open one for its details.", .icon = ICON_WIFI, .build = own_build, .destroy = end, .key = net_key, .back = net_back};
+static const sn_screen_t s_chan  = {.name = "CHANNELS", .purpose = "How busy each Wi-Fi channel is, now and lately.", .icon = ICON_GAUGE, .flags = SN_BOARD, .build = chan_build, .destroy = end};
+static const sn_screen_t s_best  = {.name = "BEST CHANNEL", .purpose = "Which of channels 1, 6 and 11 your own network should use.", .icon = ICON_TOOLS, .flags = SN_BOARD, .build = best_build, .destroy = end};
+static const sn_screen_t s_drone = {.name = "DRONES", .purpose = "Aircraft announcing themselves nearby (Remote ID).", .icon = ICON_RADAR, .flags = SN_BOARD, .build = drone_build, .destroy = end};
+static const sn_screen_t s_cap   = {.name = "CAPTURE", .purpose = "Record the Wi-Fi frames in the air to a file.", .icon = ICON_SD, .flags = SN_BOARD, .build = cap_wifi_build, .destroy = end, .hold = cap_hold};
 
-const sn_screen_t sn_ble_capture_screen = {.name = "CAPTURE", .purpose = "Record Bluetooth advertising to a file.", .quote = "Mark it zero!", /* The Big Lebowski */ .icon = ICON_SD, .flags = SN_BOARD, .build = cap_ble_build, .destroy = end, .hold = cap_hold};
+const sn_screen_t sn_ble_capture_screen = {.name = "CAPTURE", .purpose = "Record Bluetooth advertising to a file.", .icon = ICON_SD, .flags = SN_BOARD, .build = cap_ble_build, .destroy = end, .hold = cap_hold};
 
-static const sn_screen_t *const s_kids[] = {&sn_networks_screen, &s_chan, &s_best, &s_drone, &s_cap};
+static const sn_screen_t *const s_kids[] = {&s_networks, &s_chan, &s_best, &sn_nrf_screen, &s_drone, &s_cap, &sn_transmit_menu};
 
 const sn_screen_t sn_wifi_menu = {
     .name    = "WI-FI",
-    .purpose = "The Wi-Fi around you: networks, channels, drones.", .quote = "I am a leaf on the wind. Watch how I soar.", /* Serenity */
+    .purpose = "The Wi-Fi around you on both bands: networks, channels, the band, drones.",
     .icon    = ICON_WIFI,
     .kids    = s_kids,
-    .nkids   = 5,
+    .nkids   = 7,
     .status  = menu_status,
 };

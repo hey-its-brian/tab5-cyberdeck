@@ -10,7 +10,6 @@
 #include "deck_saver.h"
 #include "deck_statusbar.h"
 #include "deck_theme.h"
-#include "deck_wireless.h"
 #include "deck_widgets.h"
 
 #define TRANSITION_MS 260
@@ -199,7 +198,6 @@ void deck_shell_apply_kbd_light(void)
 
 void deck_shell_shortcuts(void)
 {
-    /* The second column ends with whichever wireless app this boot has (deck_wireless.h). */
 #define COL2                                                                                                                                 \
     "NOTES\n"                                                                                                                                \
     "  ENTER open  BACKSPACE up a folder  S sync (panel)\n"                                                                                  \
@@ -221,14 +219,10 @@ void deck_shell_shortcuts(void)
     "  ENTER open  BACKSPACE up  DEL or D delete\n"                                                                                          \
     "  P preview / portal  SPACE engage / disengage\n"                                                                                       \
     "\n"
-    static const char col2_sentinel[] = COL2 "SENTINEL\n"
-                                             "  1..8 open a tile  ARROWS choose  ENTER opens\n"
-                                             "  ESC or DEL back one level  L open the log\n"
-                                             "  every other key is on its button";
-    static const char col2_net[]      = COL2 "NET TOOLS\n"
-                                             "  1..7 open a tile  ARROWS choose  ENTER opens\n"
-                                             "  ESC or DEL back one level\n"
-                                             "  every other key is on its button";
+    static const char col2[] = COL2 "SENTINEL\n"
+                                    "  TAB switch INTERNAL / SENTINEL  UP/DOWN choose\n"
+                                    "  ENTER or 1..7 open  ESC or DEL back  L open WATCH\n"
+                                    "  every other key is on its button";
 #undef COL2
     const char *const cols[] = {
         "ANYWHERE\n"
@@ -249,7 +243,7 @@ void deck_shell_shortcuts(void)
         "  SSH: every key goes to the server, ESC too\n"
         "  OLLAMA: CTRL+C stops a reply, /help commands\n"
         "  ALT+ESC leaves  SHIFT+UP/DOWN scrolls back",
-        deck_wireless_sentinel() ? col2_sentinel : col2_net,
+        col2,
     };
     deck_modal_info("SHORTCUTS", cols, 2);
 }

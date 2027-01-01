@@ -18,15 +18,11 @@ Seven modules: TERMINAL (SSH and Ollama chat), NOTES (markdown), CALC, WEATHER, 
 Wi-Fi with signed builds and tells you when a new one is out.
 
 **v1.5: app toggles and a cleaner home.** The home screen is a live
-panel plus six fixed tiles: TERMINAL, NOTES, SETTINGS, CALC, FILES and APPS.
+panel plus six fixed tiles: TERMINAL, NOTES, SETTINGS, APPS, FILES and SENTINEL.
 Tiles carry only an icon, a name and their `Alt+letter`. The panel shows live
 sections from apps that have one (WEATHER today; tap a section to open the
-app). APPS holds the optional apps (WEATHER, PLAYER, NET TOOLS), each in a
-fixed slot. SETTINGS > APPLICATIONS > WIRELESS TOOLS picks NET TOOLS (the
-default: the deck's own Wi-Fi as a toolkit) or SENTINEL (the radio board
-suite below, with those tools inside it); the choice takes effect at the
-next restart, and with SENTINEL the sixth tile is SENTINEL and CALC moves
-under APPS. SETTINGS (formerly SYSTEM) has an **APPLICATIONS** tab
+app). APPS holds the optional apps (CALC, WEATHER, PLAYER), each in a
+fixed slot. SETTINGS (formerly SYSTEM) has an **APPLICATIONS** tab
 with a switch per optional app: a switched-off app is greyed in APPS, does no
 background work and ignores its shortcut; tapping its tile opens the switch.
 The first greyed tile carries a quiet "enable in settings" hint. The live panel
@@ -40,44 +36,49 @@ NEON (each home tile in its own color).
 |---|---|---|
 | ![Home](docs/screenshots/home.png) | ![Apps](docs/screenshots/apps.png) | ![Applications](docs/screenshots/applications.png) |
 
-**v1.5: SENTINEL**, what is on the air and the network around you, as one
-module on the home screen when WIRELESS TOOLS says so. It took over from two
-earlier apps (RF WATCH, the tools of the RF Sentinel carrier board, and NET
-TOOLS, the deck's own Wi-Fi as a toolkit) and makes no distinction between
-them: screens are grouped by what they are for, not by which radio answers.
-Without the board, NET TOOLS is the same frame with the NETWORK screens and
-the Wi-Fi scan, and nothing on the rear bus is touched.
+**SENTINEL**, a research instrument for the radio world around you that
+keeps watch while you use the rest of the deck. It has two tabs across the
+top, after the transport tabs of M5MonsterC5-Tab5: **INTERNAL**, what the
+deck's own Wi-Fi can do (the networks it sees, ping, DNS, traceroute, port
+check, LAN devices, speed test), and **SENTINEL**, everything the radio
+board hears. Each tab remembers where you were; Tab or a tap switches. The
+tabs carry their state in words: JOINED or NOT JOINED, and BOARD OFF, NO
+LINK or LINKED (with GPS and the count of unseen warnings). With the board
+switched off, nothing on the rear bus is touched and SENTINEL opens on
+INTERNAL. (Until the branch `feature/sentinel-tabs`, the deck picked NET
+TOOLS or SENTINEL as separate apps in SETTINGS; that setting is gone.)
 
 The carrier board sits on the rear M5-Bus: a Stamp C5 with a 433 MHz radio
 (CC1101), a 2.4 GHz radio (nRF24L01+) and a GPS receiver. It does all the
 listening. Switch it on in SENTINEL > BOARD > RADIO BOARD; while it is on
-it watches all the time, whatever is on screen. The NETWORK screens use the
-deck's own Wi-Fi and work without it.
+it watches all the time, whatever is on screen. The INTERNAL tab uses the
+deck's own Wi-Fi and works without it.
 
-**One purpose per screen.** SENTINEL opens on a page of eight tiles. Each
-tile is a button that also shows its area's headline, so the page is the
-menu and the overview at once. (Each tile has its icon, large and faint,
-behind its text, and a line from a film at its foot, for fun.) Under the tiles are 25 screens that each
-answer one question:
+**One purpose per screen.** Each tab opens on a list. A row carries its
+number, its name, what its area is doing now and a mark when something
+there wants a look, so the list is the menu and the overview at once. Under
+the lists are screens that each answer one question:
 
-| Area | Screens |
-|---|---|
-| WI-FI | NETWORKS (open one for its details), CHANNELS, BEST CHANNEL, DRONES, CAPTURE |
-| BLUETOOTH | DEVICES (open one), TRACKERS, CAPTURE |
-| SPECTRUM | 433 MHZ, TRANSMITTERS, 2.4 GHZ, SITE SURVEY, JAM WATCH |
-| NETWORK | PING, DNS, TRACEROUTE, PORT CHECK, LAN DEVICES (open one), SPEED TEST |
-| WARDRIVE | one screen |
-| LOG | one screen |
-| BOARD | RADIO BOARD, GPS, DIAGNOSTICS, SELF TEST |
-| OFFENSIVE | HONEYPOT, DEAUTH TEST |
+| Tab | Area | Screens |
+|---|---|---|
+| INTERNAL | (the list itself) | NETWORKS (the deck's own 2.4 GHz scan), PING, DNS, TRACEROUTE, PORT CHECK, LAN DEVICES (open one), SPEED TEST |
+| SENTINEL | WATCH | one screen |
+| | WI-FI | NETWORKS (both bands; open one for its details), CHANNELS, BEST CHANNEL, 2.4 GHZ, DRONES, CAPTURE, TRANSMIT |
+| | WI-FI > TRANSMIT | HONEYPOT, DEAUTH TEST |
+| | BLUETOOTH | DEVICES (open one), TRACKERS, CAPTURE |
+| | SUB-GHZ | 433 MHZ, TRANSMITTERS, JAM WATCH |
+| | WARDRIVE | one screen |
+| | SITE SURVEY | one screen |
+| | BOARD | RADIO BOARD, GPS, DIAGNOSTICS, SELF TEST |
 
-Every screen has the same four things, top to bottom: where you are and why
-(`SENTINEL > WI-FI > NETWORKS` and a sentence), the one thing the screen is
-for, a bar of buttons, and the alert line along the bottom edge, drawn like
-the info bar on the home screen. A button shows its key and
+Every screen has the same things, top to bottom: the two tabs, where you
+are and why (`SENTINEL > WI-FI > NETWORKS` and a sentence), the one thing
+the screen is for, a slim bar of buttons, and the alert line along the
+bottom edge, drawn like the info bar on the home screen. A button shows its key and
 what it does (`S  START A SURVEY`); pressing the key and tapping the button
 are the same. Only buttons, tiles and list rows look like something to
 press. Nothing is smaller than 20 px, and explanations are behind HELP.
+In a list, Up and Down choose and Enter or the row's number opens.
 BACK (Esc, Del, or the button with the arrow head) goes up one level. The
 HOME button in the top left of the status bar always goes to the DECK//OS
 home screen, in SENTINEL and in every other app.
@@ -85,7 +86,8 @@ home screen, in SENTINEL and in every other app.
 **Warnings land wherever you are.** The alert line is on every SENTINEL
 screen. Quiet, its tag says SENTINEL and the line says ALL CLEAR. Otherwise
 the tag says WARNING or ALERT and the line shows the latest one and its age,
-and `L` or a tap opens the LOG. There are three levels, each with a
+and `L` or a tap opens WATCH, from either tab. A board switched off on
+purpose is a quiet note there, not a warning. There are three levels, each with a
 mark as well as a colour:
 
 - a note is written to the log and nothing else (a tracker first heard, a
@@ -98,18 +100,18 @@ mark as well as a colour:
   line while it lasts.
 
 In any other app, warnings and alerts add to a count in the status bar and
-drop a banner for a few seconds; tapping either opens SENTINEL at the LOG,
-and reading the LOG is what clears the count. Nothing makes a sound.
+drop a banner for a few seconds; tapping either opens SENTINEL at WATCH,
+and reading WATCH is what clears the count. Nothing makes a sound.
 
-**DEFENSIVE and OFFENSIVE.** SENTINEL always opens in DEFENSIVE: it
-listens, and nothing in it can transmit. OFFENSIVE is an area, not a
-setting: entering it asks first (CANCEL has the focus, and Enter is ignored
-for the first second), takes the board's arm lease, and puts a red
-OFFENSIVE flag in the status bar. Leaving the area, leaving SENTINEL, the
-screen sleeping or the board being switched off ends it, and the screen
-says so when you come back. The board checks the lease itself before it
-transmits anything. Two things live in that area, and both are aimed at
-one thing you choose: the HONEYPOT, an open access point with a name you
+**Listening, and the tools that transmit.** SENTINEL listens, and nothing
+outside WI-FI > TRANSMIT can transmit. The first time TRANSMIT is opened in
+a visit it asks once (CANCEL has the focus); while one of its tools is open
+the deck holds the board's arm lease. Leaving it, switching tab, leaving
+SENTINEL, the board being switched off or the screen sleeping gives the
+lease back; after the screen sleeps the tool is closed and the question is
+asked again. The board checks the lease itself before it transmits
+anything. The status bar says ON AIR only while something actually is. Two
+tools live there, and both are aimed at one thing you choose: the HONEYPOT, an open access point with a name you
 give it and nothing behind it, to see which of your devices would follow an
 impostor; and the DEAUTH TEST, a short counted burst at one client of one
 network, to see your own detector fire on something real.
@@ -130,25 +132,27 @@ What the screens do:
   CHANNEL answers which of 1, 6 and 11 a network of your own should use,
   from the networks on each and the energy the 2.4 GHz radio measures.
   DRONES lists aircraft broadcasting Remote ID. CAPTURE records frames to a
-  pcap file. Without the board, NETWORKS falls back to the deck's own
-  Wi-Fi scan.
+  pcap file. NETWORKS on the INTERNAL tab is the same list from the deck's
+  own Wi-Fi scan. 2.4 GHZ draws that band now and over the last minutes, with a
+  cursor you move by key or by touch.
 - **BLUETOOTH.** Every Bluetooth LE device in earshot, with trackers
   (AirTag, Tile, SmartTag and the like) and surveillance devices labelled.
   Devices to look at come first and the order settles every five seconds,
   so rows do not jump under your thumb. Opening a device says how long it
   has been with you and how far you moved in that time, and lets you mark
   one as yours.
-- **SPECTRUM.** 433 MHZ and 2.4 GHZ draw each band now and over the last
-  minutes, with a cursor you move by key or by touch. TRANSMITTERS parks
+- **SUB-GHZ.** 433 MHZ draws the band now and over the last minutes.
+  TRANSMITTERS parks
   the 433 MHz radio on one frequency and times what transmits there,
   grouping repeats into transmitters with a period ("every 43 s"): shapes,
-  not contents. SITE SURVEY measures both bands for a minute and writes
-  `sentinel/site-<time>-<name>.csv`; it asks what to call the place, and
-  finishes by itself if you leave the screen. JAM WATCH says whether a
+  not contents. JAM WATCH says whether a
   whole band has changed together and whether Bluetooth or the GPS went
   down with it, and is where the board is told to learn the place again
   (it asks first, and warns if a band is abnormal at that moment).
-- **NETWORK.** PING, DNS, TRACEROUTE and PORT CHECK each take a host and
+- **SITE SURVEY.** Measures both bands for a minute and writes
+  `sentinel/site-<time>-<name>.csv`; it asks what to call the place, and
+  finishes by itself if you leave the screen.
+- **INTERNAL.** PING, DNS, TRACEROUTE and PORT CHECK each take a host and
   give the answer in a few big words with the detail under it. LAN DEVICES
   sweeps the network you joined and listens for names. SPEED TEST measures
   download, upload and the delay to connect.
@@ -158,14 +162,14 @@ What the screens do:
   device per place, and another after 25 m; networks that opt out of
   mapping and Bluetooth addresses that rotate are never written. Ending a
   drive, or leaving the screen while one runs, asks first.
-- **LOG.** Today's warnings, newest first, read back from the daily CSV in
+- **WATCH.** Today's warnings, newest first, read back from the daily CSV in
   `sentinel/` on storage; SHOW EVERYTHING adds the notes.
 - **BOARD.** Whether the board is on, linked and whole, with its power
   switch; the GPS fix and position; the link's counters for when it
   misbehaves; and a SELF TEST that asks each radio to read its own
   registers back and checks that its receiver hears something. The self
-  test transmits nothing, which is why it is here and not in OFFENSIVE.
-- **OFFENSIVE.** The HONEYPOT, and the DEAUTH TEST: three pages, one
+  test transmits nothing, which is why it is here and not in TRANSMIT.
+- **TRANSMIT.** The HONEYPOT, and the DEAUTH TEST: three pages, one
   choice each. Pick the network, then pick one of its clients (the board
   parks on its channel and lists the addresses it hears; a client that
   says nothing is not heard), then read what is about to happen and
@@ -177,9 +181,15 @@ What the screens do:
   It is built to be seen rather than to disconnect, so only the half of
   the usual pair that a detector reads is sent.
 
-| SENTINEL | An alert in progress |
+| SENTINEL tab | INTERNAL tab |
 |---|---|
-| ![SENTINEL home](docs/screenshots/sentinel_home.png) | ![An alert on the home page](docs/screenshots/sentinel_alert.png) |
+| ![SENTINEL tab](docs/screenshots/sentinel_home.png) | ![INTERNAL tab](docs/screenshots/sentinel_internal.png) |
+
+The screenshots from here down are from v1.5, before the tabs and lists.
+
+| An alert in progress |
+|---|
+| ![An alert on the home page](docs/screenshots/sentinel_alert.png) |
 
 | A menu | A list | One row opened |
 |---|---|---|
@@ -197,7 +207,7 @@ What the screens do:
 |---|---|---|---|
 | ![Self test](docs/screenshots/sentinel_selftest.png) | ![Choosing a client](docs/screenshots/sentinel_deauth_clients.png) | ![The permission question](docs/screenshots/sentinel_deauth_ask.png) | ![The run, and the detector firing](docs/screenshots/sentinel_deauth_done.png) |
 
-| LOG | PING | Entering OFFENSIVE | HONEYPOT |
+| LOG (now WATCH) | PING | Opening a tool that transmits | HONEYPOT |
 |---|---|---|---|
 | ![Log](docs/screenshots/sentinel_log.png) | ![Ping](docs/screenshots/sentinel_ping.png) | ![The question before OFFENSIVE](docs/screenshots/sentinel_ask.png) | ![Honeypot on air](docs/screenshots/sentinel_honeypot.png) |
 
