@@ -1,6 +1,5 @@
 #pragma once
 #include "deck_app.h"
 
-/* The two WIRELESS TOOLS apps (deck_wireless.h): one of them is registered at boot. */
+/* SENTINEL: the INTERNAL tab (the deck's own Wi-Fi) and the SENTINEL tab (the radio board). */
 deck_app_t *app_sentinel(void);
-deck_app_t *app_net(void);

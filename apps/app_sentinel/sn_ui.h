@@ -1,14 +1,20 @@
 /*
  * Inside SENTINEL: the frame every screen shares, and what a screen is.
  *
- * A screen is either a menu (a grid of tiles, one per child) or a leaf that
- * does one job. The frame (sn_frame.c) draws the same four things round
- * every one of them, top to bottom: where you are and why, the alert line,
- * the body, and the action bar. A leaf fills the body and names its actions;
- * the frame draws each action as a button, and the button's key and a tap on
- * it are the same thing. Nothing else on a screen looks like a button.
+ * SENTINEL has two tabs along the top: INTERNAL, the tools that run on the
+ * deck's own Wi-Fi, and SENTINEL, everything that needs the radio board.
+ * Each tab keeps its own stack of screens, so switching (Tab, or a tap)
+ * comes back to where you were.
  *
- * See docs/superpowers/specs/2026-11-13-sentinel-restructure-design.md.
+ * A screen is either a menu (a list, one row per child) or a leaf that does
+ * one job. The frame (sn_frame.c) draws the same things round every one of
+ * them, top to bottom: the tabs, where you are and why, the body, the key
+ * bar and the alert line. A leaf fills the body and names its actions; the
+ * frame draws each action as a slim button, and the button's key and a tap
+ * on it are the same thing.
+ *
+ * See docs/superpowers/specs/2026-11-13-sentinel-restructure-design.md and
+ * docs/superpowers/specs/2027-01-01-sentinel-tabs-design.md.
  */
 #pragma once
 
@@ -22,11 +28,10 @@
 
 /* ---- Modes and levels ----------------------------------------------------- */
 
-/* DEFENSIVE listens. OFFENSIVE also holds the node's arm lease, which is
- * what anything that transmits checks. The mode is OFFENSIVE exactly while
- * a screen under the OFFENSIVE menu is open. */
-typedef enum { SN_DEFENSIVE, SN_OFFENSIVE } sn_mode_t;
-sn_mode_t sn_mode(void);
+/* SENTINEL listens. While a screen marked SN_TRANSMIT is open (or one under
+ * it), the deck also holds the node's arm lease, which is what anything that
+ * transmits checks. Nothing on screen says so except the tools themselves. */
+bool sn_armed(void);
 
 /* What an event deserves. NOTE is written down and no more; WARNING is
  * something to look at; ALERT is happening now. */
@@ -38,7 +43,7 @@ const char *sn_level_mark(sn_level_t level); /* "", "!", "!!": a level is never 
 /* ---- Screens -------------------------------------------------------------- */
 
 #define SN_BOARD     0x01 /* needs the radio board linked: the frame says so instead of building it */
-#define SN_OFFENSE   0x02 /* the OFFENSIVE menu: entering asks first, being under it is the mode */
+#define SN_TRANSMIT  0x02 /* it transmits: the first one opened in a visit asks once; while it is open the arm lease is held */
 #define SN_KEEP_TOOL 0x04 /* the board going away does not replace it with the blocked page: the leaf shows the problem itself, and is built without the board too */
 
 typedef void (*sn_fn_t)(void); /* an action, a continuation */
@@ -46,8 +51,7 @@ typedef struct sn_screen sn_screen_t;
 struct sn_screen {
     const char *name;    /* "NETWORKS" */
     const char *purpose; /* one sentence: why anyone is on this screen */
-    const char *quote;   /* what its tile says under the name: a line from a film, for fun (no quotation marks: a mark can wrap onto a line of its own) */
-    const char *icon;    /* for its tile */
+    const char *icon;    /* for its row */
     uint8_t     flags;
     /* A menu has children and nothing else. */
     const sn_screen_t *const *kids;
@@ -61,12 +65,12 @@ struct sn_screen {
      * BACK (the alert line opening LOG). Return true to keep the screen up;
      * call go() once the user has agreed, or never. Optional. */
     bool (*hold)(sn_fn_t go);
-    /* The live line on this screen's tile, and its level. Optional. */
+    /* The live line on this screen's row in a menu, and its level. Optional. */
     void (*status)(const sentinel_state_t *st, char *line, size_t n, sn_level_t *level);
 };
 
 void sn_open(const sn_screen_t *screen); /* push */
-void sn_back(void);                      /* pop; from the home page, leave SENTINEL */
+void sn_back(void);                      /* pop; from a tab's first page, leave SENTINEL */
 void sn_refresh(void);                   /* build the screen on top again (after a detail page, a mode change) */
 
 /* ---- What a leaf uses ------------------------------------------------------ */
@@ -129,22 +133,27 @@ void sn_confirm_or(const char *title, const char *message, const char *yes_label
 
 /* ---- The module's side (app_sentinel.c) --------------------------------------- */
 
-/* `log` NULL: no board behind the frame (NET TOOLS), so no mode chip and no alert line. */
-void sn_frame_start(lv_obj_t *parent, const sn_screen_t *home, const sn_screen_t *log);
-void sn_frame_exit(const char *why); /* leaving SENTINEL by any route: back to DEFENSIVE */
+/* The two tabs, each a first page of its own, and the screen the alert line
+ * opens (it lives under the SENTINEL tab). */
+typedef enum { SN_TAB_INTERNAL, SN_TAB_SENTINEL, SN_TABS } sn_tab_t;
+void sn_frame_start(lv_obj_t *parent, const sn_screen_t *internal, const sn_screen_t *sentinel, const sn_screen_t *log);
+void sn_frame_tab(sn_tab_t tab);     /* show a tab (where it was left) */
+void sn_frame_exit(const char *why); /* leaving SENTINEL by any route: the lease goes */
 void sn_frame_stop(void);
 bool sn_frame_key(const deck_key_t *k);
-bool sn_frame_back(void);            /* false at the home page */
-void sn_frame_offense_slept(void);
+bool sn_frame_back(void);            /* false at a tab's first page */
+void sn_frame_slept(void);           /* the screen slept: close any tool that transmits */
 /* One line on the alert line for a while, from the deck itself. */
 void sn_say(sn_level_t level, const char *text, uint32_t ms);
 
 /* ---- The screens (one file per area) --------------------------------------- */
 
-extern const sn_screen_t sn_wifi_menu, sn_ble_menu, sn_spectrum_menu, sn_net_menu, sn_board_menu, sn_offense_menu;
-extern const sn_screen_t sn_drive_screen, sn_log_screen;
-/* NETWORKS (it works without the board), and the NET TOOLS app's home page. */
-extern const sn_screen_t sn_networks_screen, sn_net_home;
+/* The SENTINEL tab's areas. */
+extern const sn_screen_t sn_wifi_menu, sn_ble_menu, sn_subghz_menu, sn_board_menu, sn_transmit_menu;
+extern const sn_screen_t sn_drive_screen, sn_log_screen, sn_survey_screen, sn_nrf_screen;
+/* The INTERNAL tab: NETWORKS from the deck's own Wi-Fi, and the network tools. */
+extern const sn_screen_t sn_own_networks_screen, sn_ping_screen, sn_dns_screen, sn_trace_screen, sn_port_screen, sn_lan_screen,
+    sn_speed_screen;
 
 /* The radio board's power: a setting (BOARD > RADIO BOARD), not the app's. */
 bool sn_board_enabled(void);

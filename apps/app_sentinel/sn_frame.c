@@ -1,12 +1,16 @@
 /*
- * SENTINEL's frame: the four things round every screen (where you are and
- * why, the body, the action bar, the alert line), the stack of screens, the
- * menu pages and the few widgets screens share.
+ * SENTINEL's frame: the things round every screen (the two tabs, where you
+ * are and why, the body, the key bar, the alert line), a stack of screens
+ * per tab, the menu lists and the few widgets screens share.
  *
- * Two looks, and only two. Something that can be tapped (a button, a tile,
- * a list row, the alert line while it has something to open) is a filled
+ * Two looks, and only two. Something that can be tapped (a tab, a button, a
+ * list row, the alert line while it has something to open) is a filled
  * shape with a bright border and rounded corners. Everything else is plain
  * text on the background. A screen never draws a box that is not a control.
+ *
+ * The tabs follow M5MonsterC5-Tab5's transport tabs: INTERNAL for what the
+ * deck's own Wi-Fi can do, SENTINEL for everything on the radio board, each
+ * with a few marks that say how its side is doing.
  */
 #include "sn_ui.h"
 
@@ -16,7 +20,9 @@
 #include <strings.h>
 
 #include "deck_attr.h"
+#include "deck_icons.h"
 #include "deck_modal.h"
+#include "deck_net.h"
 #include "deck_notice.h"
 #include "deck_shell.h"
 #include "deck_theme.h"
@@ -24,9 +30,11 @@
 
 #define STACK_MAX 5
 #define ACT_MAX   7
-#define TILE_MAX  8
+#define MENU_MAX  8
 #define TICK_MS   500
-#define BAR_H     64
+#define BAR_H     48 /* the key bar: slim, since rows do the opening */
+#define TAB_H     50
+#define MENU_H    54 /* a row of a menu: name, live line, mark */
 #define STRIP_H   52 /* the height of the info bar on the DECK//OS home screen */
 #define ROW_H     50
 #define WARN_HOLD_MS  120000u /* how long a warning stays on the alert line */
@@ -39,18 +47,30 @@ typedef struct {
     bool      enabled, danger;
 } action_t;
 
-static struct {
-    lv_obj_t          *parent;
+/* One tab's way down: the screens opened, and the row chosen on each menu. */
+typedef struct {
     const sn_screen_t *stack[STACK_MAX];
     int                sel[STACK_MAX];
     int                depth;
-    bool               built;   /* the leaf on top was built, so it must be destroyed */
-    bool               blocked; /* the body says why the board cannot be used instead */
-    sn_mode_t          mode;
-    const sn_screen_t *pending; /* the OFFENSIVE menu, while its question is up */
-    const sn_screen_t *log;     /* what the alert line opens */
-    lv_obj_t          *crumb, *purpose, *chip, *strip, *strip_tag, *strip_tag_text, *strip_text, *strip_cap, *body, *bar;
-    lv_obj_t          *tile[TILE_MAX], *tile_line[TILE_MAX], *tile_mark[TILE_MAX], *tile_quote[TILE_MAX];
+} tab_state_t;
+
+static const char *const s_tab_name[SN_TABS] = {"INTERNAL", "SENTINEL"};
+static const char *const s_tab_icon[SN_TABS] = {ICON_WIFI, ICON_RADAR};
+
+static struct {
+    lv_obj_t          *parent;
+    tab_state_t        tab[SN_TABS];
+    sn_tab_t           cur;
+    sn_tab_t           switch_to; /* the tab asked for, while the leaf holds the way out */
+    bool               built;     /* the leaf on top was built, so it must be destroyed */
+    bool               blocked;   /* the body says why the board cannot be used instead */
+    bool               armed;     /* the node's arm lease is held: a screen that transmits is open */
+    bool               tx_ok;     /* the one question about transmitting was answered yes this visit */
+    const sn_screen_t *pending;   /* a screen that transmits, while its question is up */
+    const sn_screen_t *log;       /* what the alert line opens (under the SENTINEL tab) */
+    lv_obj_t          *tab_btn[SN_TABS], *tab_mark[SN_TABS];
+    lv_obj_t          *crumb, *purpose, *strip, *strip_tag, *strip_tag_text, *strip_text, *strip_cap, *body, *bar;
+    lv_obj_t          *row[MENU_MAX], *row_line[MENU_MAX], *row_mark[MENU_MAX];
     action_t           act[ACT_MAX];
     int                nact;
     const char        *help;
@@ -66,9 +86,12 @@ static struct {
 static void show(void);
 static void tick(lv_timer_t *t);
 
-static const sn_screen_t *top(void) { return s_fr.depth ? s_fr.stack[s_fr.depth - 1] : NULL; }
+/* The tab on screen. Only its top screen is ever built. */
+#define CUR (&s_fr.tab[s_fr.cur])
 
-sn_mode_t sn_mode(void) { return s_fr.mode; }
+static const sn_screen_t *top(void) { return CUR->depth ? CUR->stack[CUR->depth - 1] : NULL; }
+
+bool sn_armed(void) { return s_fr.armed; }
 
 /* Take the leaf on top down: its timers, and what it asked of the node. Always before the stack moves. */
 static void leaf_down(void)
@@ -531,41 +554,50 @@ bool sn_list_key(sn_list_t *l, const deck_key_t *k)
     return false;
 }
 
-/* ---- The mode -------------------------------------------------------------- */
+/* ---- Transmitting ------------------------------------------------------- */
 
-static void end_offense(const char *why)
+/* The lease goes with the last screen that transmits. Quietly: the tool
+ * itself says what it is doing, and nothing else needs to. */
+static void disarm(const char *why)
 {
-    if (s_fr.mode != SN_OFFENSIVE) return;
+    if (!s_fr.armed) return;
     sentinel_arm(false);
     sentinel_note(false, why);
     deck_notice_set_flag(NULL);
-    s_fr.mode = SN_DEFENSIVE;
+    s_fr.armed = false;
 }
 
-static void apply_mode(void)
+static void apply_arm(void)
 {
-    bool off = false;
-    for (int i = 0; i < s_fr.depth; i++)
-        if (s_fr.stack[i]->flags & SN_OFFENSE) off = true;
-    if (off && s_fr.mode == SN_DEFENSIVE) {
-        s_fr.mode = SN_OFFENSIVE;
+    bool tx = false;
+    for (int i = 0; i < CUR->depth; i++)
+        if (CUR->stack[i]->flags & SN_TRANSMIT) tx = true;
+    if (tx && !s_fr.armed) {
+        s_fr.armed = true;
         sentinel_arm(true);
-        sentinel_note(false, "offensive mode entered");
-        deck_notice_set_flag("OFFENSIVE");
-    } else if (!off) {
-        end_offense("offensive mode left");
+        sentinel_note(false, "transmit tools opened");
+    } else if (!tx) {
+        disarm("transmit tools closed");
     }
 }
 
-static void offense_answer(bool yes, void *user)
+static void push(const sn_screen_t *sc)
+{
+    if (CUR->depth >= STACK_MAX) return;
+    CUR->stack[CUR->depth] = sc;
+    CUR->sel[CUR->depth]   = 0;
+    CUR->depth++;
+}
+
+static void transmit_answer(bool yes, void *user)
 {
     (void)user;
     const sn_screen_t *sc = s_fr.pending;
     s_fr.pending          = NULL;
-    if (!yes || !sc || !s_fr.parent || s_fr.depth >= STACK_MAX) return;
-    s_fr.stack[s_fr.depth] = sc;
-    s_fr.sel[s_fr.depth]   = 0;
-    s_fr.depth++;
+    if (!yes || !sc || !s_fr.parent || CUR->depth >= STACK_MAX) return;
+    s_fr.tx_ok = true;
+    leaf_down();
+    push(sc);
     show();
 }
 
@@ -573,30 +605,29 @@ static void offense_answer(bool yes, void *user)
 
 void sn_open(const sn_screen_t *sc)
 {
-    if (!sc || !s_fr.parent || s_fr.depth >= STACK_MAX) return;
-    if ((sc->flags & SN_OFFENSE) && s_fr.mode == SN_DEFENSIVE) {
+    if (!sc || !s_fr.parent || CUR->depth >= STACK_MAX) return;
+    /* One warning a visit, the first time a tool that transmits is opened. */
+    if ((sc->flags & SN_TRANSMIT) && !s_fr.tx_ok) {
         s_fr.pending = sc;
-        deck_modal_confirm_danger("ENTER OFFENSIVE MODE?",
-                                  "The tools in here transmit. Use them only on equipment you own, or with the owner's full "
-                                  "permission and knowledge.\n\nLeaving this area, or the screen sleeping, returns to DEFENSIVE.",
-                                  "ENTER OFFENSIVE", offense_answer, NULL);
+        deck_modal_confirm_danger("THIS TRANSMITS",
+                                  "Use the tools that transmit only on equipment you own, or with the owner's full permission "
+                                  "and knowledge. This is asked once each time SENTINEL is opened, and again after the screen sleeps.",
+                                  "OPEN", transmit_answer, NULL);
         return;
     }
     leaf_down();
-    s_fr.stack[s_fr.depth] = sc;
-    s_fr.sel[s_fr.depth]   = 0;
-    s_fr.depth++;
+    push(sc);
     show();
 }
 
-/* True when BACK was used inside SENTINEL; false at the home page. */
+/* True when BACK was used inside SENTINEL; false at a tab's first page. */
 static bool pop(void)
 {
     const sn_screen_t *sc = top();
     if (sc && !sc->kids && s_fr.built && sc->back && sc->back()) return true;
-    if (s_fr.depth <= 1) return false;
+    if (CUR->depth <= 1) return false;
     leaf_down();
-    s_fr.depth--;
+    CUR->depth--;
     show();
     return true;
 }
@@ -608,163 +639,231 @@ void sn_back(void)
 
 void sn_refresh(void)
 {
-    if (!s_fr.parent || !s_fr.depth) return;
+    if (!s_fr.parent || !CUR->depth) return;
     leaf_down();
     show();
 }
 
 /* ---- Menu pages ------------------------------------------------------------ */
 
-static void tile_select(int n, int sel)
+/* A menu is a list: one row per child, each with its number, its name, what
+ * its area is doing now and a mark when something there wants a look. More
+ * fits on screen than tiles did, and it reads top to bottom. */
+
+static void row_select(int n, int sel)
 {
-    for (int i = 0; i < n && i < TILE_MAX; i++) {
-        if (!s_fr.tile[i]) continue;
-        if (i == sel) lv_obj_add_state(s_fr.tile[i], LV_STATE_CHECKED);
-        else lv_obj_remove_state(s_fr.tile[i], LV_STATE_CHECKED);
+    for (int i = 0; i < n && i < MENU_MAX; i++) {
+        if (!s_fr.row[i]) continue;
+        if (i == sel) lv_obj_add_state(s_fr.row[i], LV_STATE_CHECKED);
+        else lv_obj_remove_state(s_fr.row[i], LV_STATE_CHECKED);
     }
 }
 
-static void tile_open(int i)
+static void row_open(int i)
 {
     const sn_screen_t *m = top();
     if (!m || !m->kids || i < 0 || i >= m->nkids) return;
-    s_fr.sel[s_fr.depth - 1] = i;
-    tile_select(m->nkids, i);
+    CUR->sel[CUR->depth - 1] = i;
+    row_select(m->nkids, i);
     sn_open(m->kids[i]);
 }
 
-static void tile_clicked(lv_event_t *e) { tile_open((int)(intptr_t)lv_event_get_user_data(e)); }
+static void menu_row_clicked(lv_event_t *e) { row_open((int)(intptr_t)lv_event_get_user_data(e)); }
 
-/* Under a tile's name: what its area is doing now, if it has something to
- * say, then its line from a film. A tile with neither says what it is for. */
-static void tile_status(int i, lv_color_t color, const char *text)
+/* A row's line is one line: a status that comes in two lines is joined, with a gap between the parts. */
+static void one_line(char *out, size_t n, const char *in)
 {
-    lv_obj_t *l = s_fr.tile_line[i];
-    if (text[0]) lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
-    sn_set(l, color, "%s", text);
+    size_t o = 0;
+    for (; *in && o + 4 < n; in++) {
+        if (*in == '\n') {
+            memcpy(out + o, "   ", 3);
+            o += 3;
+        } else {
+            out[o++] = *in;
+        }
+    }
+    out[o] = 0;
 }
 
-static void tiles_update(void)
+static void rows_update(void)
 {
     const sn_screen_t *m = top();
     if (!m || !m->kids) return;
     const char *problem = sn_board_problem(&s_fr.st);
-    for (int i = 0; i < m->nkids && i < TILE_MAX; i++) {
+    for (int i = 0; i < m->nkids && i < MENU_MAX; i++) {
         const sn_screen_t *k = m->kids[i];
-        char               line[96] = "";
+        char               line[160] = "", shown[200];
         sn_level_t         lvl = SN_NOTE;
+        if (!s_fr.row_line[i]) continue;
         if (problem && (k->flags & SN_BOARD)) {
-            tile_status(i, g_pal.warn, problem);
-            lv_label_set_text(s_fr.tile_mark[i], "");
+            sn_set(s_fr.row_line[i], g_pal.label, "%s", problem);
+            lv_label_set_text(s_fr.row_mark[i], "");
             continue;
         }
         if (k->status) k->status(&s_fr.st, line, sizeof(line), &lvl);
-        else if (!k->quote) snprintf(line, sizeof(line), "%s", k->purpose ? k->purpose : "");
-        tile_status(i, lvl == SN_NOTE ? lv_color_white() : sn_level_color(lvl), line);
-        sn_set(s_fr.tile_mark[i], sn_level_color(lvl), "%s", sn_level_mark(lvl));
+        if (!line[0]) snprintf(line, sizeof(line), "%s", k->purpose ? k->purpose : "");
+        one_line(shown, sizeof(shown), line);
+        sn_set(s_fr.row_line[i], lvl == SN_NOTE ? (k->status ? g_pal.text : g_pal.label) : sn_level_color(lvl), "%s", shown);
+        sn_set(s_fr.row_mark[i], sn_level_color(lvl), "%s", sn_level_mark(lvl));
     }
 }
 
 static void menu_build(const sn_screen_t *m)
 {
-    int n    = m->nkids > TILE_MAX ? TILE_MAX : m->nkids;
-    int cols = n <= 4 ? n : n <= 6 ? 3 : 4, rows = (n + cols - 1) / cols;
-    lv_obj_update_layout(s_fr.body);
-    int32_t bw = lv_obj_get_content_width(s_fr.body), bh = lv_obj_get_content_height(s_fr.body), gap = 14;
-    int32_t w = (bw - gap * (cols - 1)) / cols, h = (bh - gap * (rows - 1)) / rows;
-    if (w > 420) w = 420;
-    if (h > 240) h = 240;
-    lv_obj_set_flex_flow(s_fr.body, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_flex_align(s_fr.body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_fr.body, gap, 0);
-    lv_obj_set_style_pad_row(s_fr.body, gap, 0);
+    int n = m->nkids > MENU_MAX ? MENU_MAX : m->nkids;
+    lv_obj_set_style_pad_row(s_fr.body, 6, 0);
     for (int i = 0; i < n; i++) {
         const sn_screen_t *k = m->kids[i];
-        lv_color_t         c = (k->flags & SN_OFFENSE) ? g_pal.danger : g_pal.accent;
-        lv_obj_t          *t = control(s_fr.body, c, 12);
-        lv_obj_set_size(t, w, h);
-        lv_obj_set_style_pad_all(t, 16, 0);
-        lv_obj_set_style_pad_row(t, 10, 0);
-        lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
-        /* The same rise of colour from the top edge that the DECK//OS home tiles have. */
-        lv_obj_set_style_bg_color(t, lv_color_mix(c, g_pal.bg, 118), 0);
-        lv_obj_set_style_bg_grad_color(t, lv_color_mix(c, g_pal.bg, 20), 0);
-        lv_obj_set_style_bg_grad_dir(t, LV_GRAD_DIR_VER, 0);
-        lv_obj_set_style_bg_grad_stop(t, 175, 0);
-        lv_obj_set_style_bg_color(t, lv_color_mix(c, g_pal.bg, 190), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_grad_color(t, lv_color_mix(c, g_pal.bg, 70), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(t, lv_color_mix(c, g_pal.bg, 220), LV_STATE_PRESSED);
-        lv_obj_set_style_clip_corner(t, true, 0);
-        /* Its icon again, huge and faint, behind everything else on the tile. */
-        if (k->icon) {
-            lv_obj_t *ghost = label(t, g_font.icon_xl, c, k->icon);
-            lv_obj_add_flag(ghost, LV_OBJ_FLAG_IGNORE_LAYOUT);
-            lv_obj_set_style_text_opa(ghost, 34, 0);
-            lv_obj_align(ghost, LV_ALIGN_RIGHT_MID, 24, 12);
-        }
-        lv_obj_t *head = sn_row_box(t);
-        lv_obj_set_style_pad_column(head, 12, 0);
+        lv_color_t         c = (k->flags & SN_TRANSMIT) ? g_pal.danger : g_pal.accent;
+        lv_obj_t          *r = control(s_fr.body, c, 8);
+        lv_obj_set_size(r, LV_PCT(100), MENU_H);
+        lv_obj_set_style_border_width(r, 1, 0);
+        lv_obj_set_style_border_color(r, lv_color_mix(c, g_pal.bg, 120), 0);
+        lv_obj_set_style_bg_color(r, lv_color_mix(c, g_pal.bg, 24), 0);
+        lv_obj_set_style_pad_hor(r, 14, 0);
+        lv_obj_set_style_pad_column(r, 16, 0);
+        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         char num[4];
         snprintf(num, sizeof(num), "%d", i + 1);
-        keycap(head, num, c);
-        lv_obj_t *name = label(head, g_font.disp_m, lv_color_white(), k->name);
-        lv_obj_set_flex_grow(name, 1);
-        s_fr.tile_mark[i] = label(head, g_font.disp_m, g_pal.warn, "");
-        s_fr.tile_line[i]  = wrapped(t, g_font.mono_m, lv_color_white());
-        /* The film line is set apart twice: it sits at the foot of the tile, and it is in the tile's own colour. */
-        lv_obj_t *gap = plain(t);
-        lv_obj_set_flex_grow(gap, 1);
-        s_fr.tile_quote[i] = wrapped(t, g_font.mono_m, lv_color_mix(c, lv_color_white(), 150));
-        if (k->quote) lv_label_set_text(s_fr.tile_quote[i], k->quote);
-        else lv_obj_add_flag(s_fr.tile_quote[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_event_cb(t, tile_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        s_fr.tile[i] = t;
+        keycap(r, num, c);
+        if (k->icon) label(r, g_font.icon_s, c, k->icon);
+        lv_obj_t *name = label(r, g_font.disp_m, lv_color_white(), k->name);
+        lv_obj_set_width(name, 300);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_t *line = label(r, g_font.mono_b, g_pal.text, "");
+        lv_obj_set_flex_grow(line, 1);
+        lv_label_set_long_mode(line, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(line, lv_font_get_line_height(g_font.mono_b));
+        s_fr.row_mark[i] = label(r, g_font.mono_b, g_pal.warn, "");
+        label(r, g_font.mono_b, c, ">"); /* it opens */
+        lv_obj_add_event_cb(r, menu_row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_fr.row[i]      = r;
+        s_fr.row_line[i] = line;
     }
-    tile_select(n, s_fr.sel[s_fr.depth - 1]);
-    tiles_update();
+    row_select(n, CUR->sel[CUR->depth - 1]);
+    rows_update();
 }
 
 static bool menu_key(const sn_screen_t *m, const deck_key_t *k)
 {
-    int n    = m->nkids > TILE_MAX ? TILE_MAX : m->nkids;
-    int cols = n <= 4 ? n : n <= 6 ? 3 : 4;
-    int s    = s_fr.sel[s_fr.depth - 1];
+    int n = m->nkids > MENU_MAX ? MENU_MAX : m->nkids;
+    int s = CUR->sel[CUR->depth - 1];
     switch (k->code) {
-        case HID_LEFT: s = (s + n - 1) % n; break;
+        case HID_UP: s = (s + n - 1) % n; break;
+        case HID_DOWN: s = (s + 1) % n; break;
         case HID_RIGHT:
-        case HID_TAB: s = (s + 1) % n; break;
-        case HID_UP:
-            if (s - cols >= 0) s -= cols;
-            break;
-        case HID_DOWN:
-            if (s + cols < n) s += cols;
-            break;
         case HID_ENTER:
-        case HID_SPACE: tile_open(s); return true;
+        case HID_SPACE: row_open(s); return true;
         default:
             if (k->code >= HID_1 && k->code < HID_1 + n) {
-                tile_open(k->code - HID_1);
+                row_open(k->code - HID_1);
                 return true;
             }
             return false;
     }
-    s_fr.sel[s_fr.depth - 1] = s;
-    tile_select(n, s);
+    CUR->sel[CUR->depth - 1] = s;
+    row_select(n, s);
     return true;
+}
+
+/* ---- The tabs -------------------------------------------------------------- */
+
+static void tab_clicked(lv_event_t *e) { sn_frame_tab((sn_tab_t)(intptr_t)lv_event_get_user_data(e)); }
+
+/* The marks beside each tab's name: how its side is doing, in words. */
+static void tabs_update(void)
+{
+    if (!s_fr.tab_mark[SN_TAB_INTERNAL]) return;
+    bool joined = net_state() == NET_CONNECTED;
+    sn_set(s_fr.tab_mark[SN_TAB_INTERNAL], joined ? g_pal.ok : g_pal.label, "%s", joined ? "JOINED" : "NOT JOINED");
+
+    const sentinel_state_t *st = &s_fr.st;
+    char                    m[64];
+    lv_color_t              c;
+    unsigned                unseen = deck_notice_unseen();
+    if (!sn_board_enabled() || !st->powered) snprintf(m, sizeof(m), "BOARD OFF"), c = g_pal.label;
+    else if (!sentinel_link(st)) snprintf(m, sizeof(m), "NO LINK"), c = g_pal.warn;
+    else snprintf(m, sizeof(m), "LINKED%s", st->fix ? "  GPS" : ""), c = g_pal.ok;
+    if (unseen) {
+        size_t o = strlen(m);
+        snprintf(m + o, sizeof(m) - o, "  %s %u", deck_notice_unseen_alerts() ? "!!" : "!", unseen);
+        c = deck_notice_unseen_alerts() ? g_pal.danger : g_pal.warn;
+    }
+    sn_set(s_fr.tab_mark[SN_TAB_SENTINEL], c, "%s", m);
+}
+
+static void tabs_build(lv_obj_t *root)
+{
+    lv_obj_t *bar = sn_row_box(root);
+    lv_obj_set_height(bar, TAB_H);
+    lv_obj_set_style_pad_column(bar, 12, 0);
+    for (int t = 0; t < SN_TABS; t++) {
+        bool      on = t == (int)s_fr.cur;
+        lv_obj_t *b  = control(bar, g_pal.accent, 10);
+        lv_obj_set_height(b, TAB_H);
+        lv_obj_set_flex_grow(b, 1);
+        lv_obj_set_style_pad_hor(b, 18, 0);
+        lv_obj_set_style_pad_column(b, 12, 0);
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        if (on) {
+            lv_obj_set_style_bg_color(b, lv_color_mix(g_pal.accent, g_pal.bg, 110), 0);
+            lv_obj_set_style_border_width(b, 3, 0);
+        } else {
+            lv_obj_set_style_bg_color(b, lv_color_mix(g_pal.accent, g_pal.bg, 18), 0);
+            lv_obj_set_style_border_color(b, lv_color_mix(g_pal.accent, g_pal.bg, 90), 0);
+        }
+        label(b, g_font.icon_s, on ? lv_color_white() : g_pal.accent, s_tab_icon[t]);
+        lv_obj_t *nm = label(b, g_font.disp_m, on ? lv_color_white() : g_pal.label, s_tab_name[t]);
+        lv_obj_set_flex_grow(nm, 1);
+        s_fr.tab_mark[t] = label(b, g_font.mono_b, g_pal.label, "");
+        lv_obj_add_event_cb(b, tab_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)t);
+        s_fr.tab_btn[t] = b;
+    }
+    tabs_update();
+}
+
+static void switch_now(void)
+{
+    if (!s_fr.parent || s_fr.switch_to == s_fr.cur) return;
+    leaf_down();
+    s_fr.cur = s_fr.switch_to;
+    show();
+}
+
+void sn_frame_tab(sn_tab_t tab)
+{
+    if (!s_fr.parent || tab >= SN_TABS || tab == s_fr.cur) return;
+    s_fr.switch_to        = tab;
+    const sn_screen_t *sc = top();
+    /* A leaf that keeps something running (a drive, a capture) asks first. */
+    if (sc && !sc->kids && s_fr.built && sc->hold && sc->hold(switch_now)) return;
+    switch_now();
 }
 
 /* ---- The alert line -------------------------------------------------------- */
 
+static bool at_log(void) { return s_fr.cur == SN_TAB_SENTINEL && top() == s_fr.log; }
+
 static void open_log_now(void)
 {
-    if (s_fr.log && top() != s_fr.log) sn_open(s_fr.log);
+    if (!s_fr.log || at_log()) return;
+    if (s_fr.cur != SN_TAB_SENTINEL) {
+        leaf_down();
+        s_fr.cur = SN_TAB_SENTINEL;
+        if (top() == s_fr.log || CUR->depth >= STACK_MAX) {
+            show();
+            return;
+        }
+    }
+    sn_open(s_fr.log);
 }
 
 /* The leaf may hold the way out (a drive, a capture) and open LOG itself once the user agrees. */
 static void strip_open(void)
 {
-    if (!s_fr.strip_active || !s_fr.log || top() == s_fr.log) return;
+    if (!s_fr.strip_active || !s_fr.log || at_log()) return;
     const sn_screen_t *sc = top();
     if (sc && !sc->kids && s_fr.built && sc->hold && sc->hold(open_log_now)) return;
     open_log_now();
@@ -783,7 +882,7 @@ static void strip_set(sn_level_t level, bool active, const char *text)
 {
     if (!s_fr.strip) return;
     lv_color_t c = active ? sn_level_color(level) : level == SN_NOTE ? g_pal.live : g_pal.warn;
-    s_fr.strip_active = active && s_fr.log && top() != s_fr.log;
+    s_fr.strip_active = active && s_fr.log && !at_log();
     deck_panel_set_outline(s_fr.strip, active ? c : g_pal.line);
     deck_panel_set_fill(s_fr.strip_tag, c);
     deck_panel_set_outline(s_fr.strip_tag, c);
@@ -824,8 +923,13 @@ static void strip_update(void)
     s_fr.say[0] = 0;
     const char *problem = sn_board_problem(st);
     if (problem) {
-        snprintf(text, sizeof(text), "%s: NOTHING ON THE AIR IS BEING WATCHED", problem);
-        strip_set(SN_WARNING, false, text);
+        /* Switched off on purpose is not a warning; switched on and silent is. */
+        if (sn_board_enabled()) {
+            snprintf(text, sizeof(text), "%s: NOTHING ON THE AIR IS BEING WATCHED", problem);
+            strip_set(SN_WARNING, false, text);
+        } else {
+            strip_set(SN_NOTE, false, "THE RADIO BOARD IS OFF. THE INTERNAL TAB WORKS WITHOUT IT.");
+        }
         return;
     }
     /* A band that is up now is an alert for as long as it lasts, whatever the events' ages. */
@@ -867,18 +971,19 @@ static void strip_build(lv_obj_t *root)
     lv_obj_set_flex_grow(s_fr.strip_text, 1);
     lv_label_set_long_mode(s_fr.strip_text, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_fr.strip_text, lv_font_get_line_height(g_font.mono_b));
-    s_fr.strip_cap = keycap(s_fr.strip, "L  OPEN LOG", g_pal.warn);
+    s_fr.strip_cap = keycap(s_fr.strip, "L  OPEN WATCH", g_pal.warn);
     lv_obj_add_event_cb(s_fr.strip, strip_clicked, LV_EVENT_CLICKED, NULL);
 }
 
 
 static void forget_widgets(void)
 {
-    s_fr.crumb = s_fr.purpose = s_fr.chip = s_fr.strip = s_fr.strip_tag = s_fr.strip_tag_text = s_fr.strip_text = s_fr.strip_cap = s_fr.body = s_fr.bar = NULL;
-    memset(s_fr.tile, 0, sizeof(s_fr.tile));
-    memset(s_fr.tile_line, 0, sizeof(s_fr.tile_line));
-    memset(s_fr.tile_mark, 0, sizeof(s_fr.tile_mark));
-    memset(s_fr.tile_quote, 0, sizeof(s_fr.tile_quote));
+    s_fr.crumb = s_fr.purpose = s_fr.strip = s_fr.strip_tag = s_fr.strip_tag_text = s_fr.strip_text = s_fr.strip_cap = s_fr.body = s_fr.bar = NULL;
+    memset(s_fr.tab_btn, 0, sizeof(s_fr.tab_btn));
+    memset(s_fr.tab_mark, 0, sizeof(s_fr.tab_mark));
+    memset(s_fr.row, 0, sizeof(s_fr.row));
+    memset(s_fr.row_line, 0, sizeof(s_fr.row_line));
+    memset(s_fr.row_mark, 0, sizeof(s_fr.row_mark));
     memset(s_fr.act, 0, sizeof(s_fr.act));
     s_fr.nact = 0;
     s_fr.help = NULL;
@@ -913,67 +1018,61 @@ static void show(void)
     lv_group_remove_all_objs(deck_input_group());
     lv_obj_clean(s_fr.parent);
     forget_widgets();
-    apply_mode();
+    apply_arm();
     const sn_screen_t *sc = top();
     if (!sc) return;
+    sentinel_snapshot(&s_fr.st);
 
     lv_obj_t *root = plain(s_fr.parent);
     lv_obj_set_size(root, LV_PCT(100), LV_PCT(100));
     lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_hor(root, 14, 0);
-    lv_obj_set_style_pad_ver(root, 10, 0);
-    lv_obj_set_style_pad_row(root, 8, 0);
+    lv_obj_set_style_pad_ver(root, 8, 0);
+    lv_obj_set_style_pad_row(root, 6, 0);
 
-    /* 1. Where you are and why. */
-    lv_obj_t *head = sn_row_box(root);
-    lv_obj_t *left = plain(head);
-    lv_obj_set_flex_grow(left, 1);
-    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(left, 2, 0);
+    /* 1. The tabs. */
+    tabs_build(root);
+
+    /* 2. Where you are and why, on one line each. */
     char crumb[128];
     int  o = 0;
-    for (int i = 0; i < s_fr.depth && o < (int)sizeof(crumb) - 1; i++)
-        o += snprintf(crumb + o, sizeof(crumb) - (size_t)o, "%s%s", i ? "  >  " : "", s_fr.stack[i]->name);
-    s_fr.crumb   = label(left, g_font.disp_m, lv_color_white(), crumb);
-    s_fr.purpose = label(left, g_font.mono_m, g_pal.label, sc->purpose ? sc->purpose : "");
-    lv_obj_set_width(s_fr.purpose, LV_PCT(100));
+    for (int i = 0; i < CUR->depth && o < (int)sizeof(crumb) - 1; i++)
+        o += snprintf(crumb + o, sizeof(crumb) - (size_t)o, "%s%s", i ? "  >  " : "", CUR->stack[i]->name);
+    lv_obj_t *head = sn_row_box(root);
+    lv_obj_set_style_pad_column(head, 18, 0);
+    s_fr.crumb   = label(head, g_font.disp_m, lv_color_white(), crumb);
+    s_fr.purpose = label(head, g_font.mono_m, g_pal.label, sc->purpose ? sc->purpose : "");
+    lv_obj_set_flex_grow(s_fr.purpose, 1);
     lv_label_set_long_mode(s_fr.purpose, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_fr.purpose, lv_font_get_line_height(g_font.mono_m));
-    /* Started without a log there is no board behind the frame (NET TOOLS): no mode, no alert line. */
-    bool off  = s_fr.mode == SN_OFFENSIVE;
-    s_fr.chip = s_fr.log ? label(head, g_font.mono_b, off ? g_pal.danger : g_pal.ok, off ? "MODE: OFFENSIVE" : "MODE: DEFENSIVE") : NULL;
 
-    /* 2. The body. */
+    /* 3. The body. */
     s_fr.body = plain(root);
     lv_obj_set_width(s_fr.body, LV_PCT(100));
     lv_obj_set_flex_grow(s_fr.body, 1);
     lv_obj_set_flex_flow(s_fr.body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s_fr.body, 8, 0);
 
-    /* 3. The action bar. BACK is always its first button. */
+    /* 4. The key bar. BACK is always its first button. */
     s_fr.bar = plain(root);
     lv_obj_set_size(s_fr.bar, LV_PCT(100), BAR_H);
     lv_obj_set_flex_flow(s_fr.bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_fr.bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(s_fr.bar, 10, 0);
-    char back[40]; /* where it goes: LEAVE SENTINEL at the home page, BACK TO WI-FI below it */
-    if (s_fr.depth > 1) snprintf(back, sizeof(back), "BACK TO %s", s_fr.stack[s_fr.depth - 2]->name);
-    else snprintf(back, sizeof(back), "LEAVE %s", s_fr.stack[0]->name);
+    char back[40]; /* where it goes: LEAVE SENTINEL at a tab's first page, BACK TO WI-FI below it */
+    if (CUR->depth > 1) snprintf(back, sizeof(back), "BACK TO %s", CUR->stack[CUR->depth - 2]->name);
+    else snprintf(back, sizeof(back), "LEAVE SENTINEL");
     sn_action(0, "ESC", back, sn_back);
 
-    /* 4. The alert line, along the bottom edge: the same bar the DECK//OS home screen has there. */
+    /* 5. The alert line, along the bottom edge: the same bar the DECK//OS home screen has there. */
     if (s_fr.log) strip_build(root);
 
-
-    sentinel_snapshot(&s_fr.st);
     const char *problem = (sc->flags & SN_BOARD) && !(sc->flags & SN_KEEP_TOOL) ? sn_board_problem(&s_fr.st) : NULL;
     s_fr.blocked        = false;
     if (sc->kids) {
         menu_build(sc);
-        if (s_fr.depth == 1) {
-            lv_obj_t *hint = label(s_fr.bar, g_font.mono_m, g_pal.label, "ARROWS CHOOSE, ENTER OPENS, OR PRESS A TILE'S NUMBER");
-            lv_obj_set_style_margin_left(hint, 16, 0);
-        }
+        lv_obj_t *hint = label(s_fr.bar, g_font.mono_m, g_pal.label, "UP/DOWN CHOOSE   ENTER OR A NUMBER OPENS   TAB SWITCHES TAB");
+        lv_obj_set_style_margin_left(hint, 16, 0);
     } else if (problem) {
         s_fr.blocked = true;
         blocked_build(problem);
@@ -1000,33 +1099,36 @@ static void tick(lv_timer_t *t)
         }
     }
     strip_update();
-    tiles_update();
+    rows_update();
+    tabs_update();
 }
 
 /* ---- What the app module calls ---------------------------------------------- */
 
-void sn_frame_start(lv_obj_t *parent, const sn_screen_t *home, const sn_screen_t *log)
+void sn_frame_start(lv_obj_t *parent, const sn_screen_t *internal, const sn_screen_t *sentinel, const sn_screen_t *log)
 {
-    sn_mode_t mode = s_fr.mode; /* DEFENSIVE: the app's exit ended anything else */
-    memset(&s_fr, 0, sizeof(s_fr));
-    s_fr.mode     = mode;
-    s_fr.parent   = parent;
-    s_fr.log      = log;
-    s_fr.stack[0] = home;
-    s_fr.depth    = 1;
+    memset(&s_fr, 0, sizeof(s_fr)); /* not armed: the app's exit dropped any lease */
+    s_fr.parent                          = parent;
+    s_fr.log                             = log;
+    s_fr.tab[SN_TAB_INTERNAL].stack[0]   = internal;
+    s_fr.tab[SN_TAB_INTERNAL].depth      = 1;
+    s_fr.tab[SN_TAB_SENTINEL].stack[0]   = sentinel;
+    s_fr.tab[SN_TAB_SENTINEL].depth      = 1;
+    /* With the board on, SENTINEL is what the app is for; without it, the deck's own tools are. */
+    s_fr.cur = sn_board_enabled() ? SN_TAB_SENTINEL : SN_TAB_INTERNAL;
     show();
     s_fr.timer = lv_timer_create(tick, TICK_MS, NULL);
 }
 
-void sn_frame_exit(const char *why) { end_offense(why); }
+void sn_frame_exit(const char *why) { disarm(why); }
 
 void sn_frame_stop(void)
 {
     if (s_fr.timer) lv_timer_delete(s_fr.timer);
     leaf_down(); /* the widgets are already gone: a destroy only stops timers and hands the radio back */
-    sn_mode_t mode = s_fr.mode;
+    bool armed = s_fr.armed;
     memset(&s_fr, 0, sizeof(s_fr));
-    s_fr.mode = mode;
+    s_fr.armed = armed;
 }
 
 void sn_say(sn_level_t level, const char *text, uint32_t ms)
@@ -1036,18 +1138,28 @@ void sn_say(sn_level_t level, const char *text, uint32_t ms)
     s_fr.say_until = sentinel_now_ms() + ms;
 }
 
-/* The screen slept with OFFENSIVE on: back to the home page, and say so. */
-void sn_frame_offense_slept(void)
+/* The screen slept with a tool that transmits open: an unattended deck does
+ * not keep one. Every tab is cut back to above its first such screen, and
+ * the question is asked again next time. */
+void sn_frame_slept(void)
 {
-    if (s_fr.mode != SN_OFFENSIVE) return;
-    if (s_fr.parent && s_fr.depth > 1) {
-        leaf_down();
-        s_fr.depth = 1;
-        show(); /* ends the mode: nothing under OFFENSIVE is open any more */
-    } else {
-        end_offense("offensive mode ended: screen slept");
+    if (!s_fr.armed) return;
+    s_fr.tx_ok = false;
+    if (!s_fr.parent) {
+        disarm("transmit tools closed: screen slept");
+        return;
     }
-    sn_say(SN_WARNING, "OFFENSIVE MODE ENDED WHEN THE SCREEN SLEPT. NOTHING IS TRANSMITTING.", 60000);
+    leaf_down();
+    for (int t = 0; t < SN_TABS; t++) {
+        tab_state_t *ts = &s_fr.tab[t];
+        for (int i = 1; i < ts->depth; i++)
+            if (ts->stack[i]->flags & SN_TRANSMIT) {
+                ts->depth = i;
+                break;
+            }
+    }
+    show(); /* drops the lease: nothing that transmits is open any more */
+    sn_say(SN_NOTE, "THE SCREEN SLEPT, SO THE TOOL THAT TRANSMITS WAS CLOSED.", 30000);
 }
 
 bool sn_frame_back(void) { return pop(); }
@@ -1065,6 +1177,10 @@ bool sn_frame_key(const deck_key_t *k)
     const sn_screen_t *sc = top();
     if (!sc) return false;
     bool in_text = typing();
+    if (!in_text && k->code == HID_TAB) {
+        sn_frame_tab(s_fr.cur == SN_TAB_INTERNAL ? SN_TAB_SENTINEL : SN_TAB_INTERNAL);
+        return true;
+    }
     if (!in_text && s_fr.strip_active && k->code == HID_LETTER('L')) {
         strip_open();
         return true;

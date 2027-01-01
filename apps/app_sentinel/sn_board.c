@@ -7,7 +7,7 @@
  *   DIAGNOSTICS  the link's counters and two test commands, for when it
  *                misbehaves
  *   SELF TEST    whether each radio still works: registers read back and
- *                receivers checked. It is here rather than under OFFENSIVE
+ *                receivers checked. It is here rather than under TRANSMIT
  *                because nothing about it transmits
  */
 #include "sn_ui.h"
@@ -180,9 +180,9 @@ static void diag_render(void)
     snprintf(tool, sizeof(tool), "%s", st->mode);
     sn_upper(tool);
     sn_set(s_bd.v[2], g_pal.text, "RADIO TOOL: %s", tool[0] ? tool : "?");
-    if (sn_mode() == SN_OFFENSIVE)
-        sn_set(s_bd.v[3], sentinel_armed(st) ? g_pal.danger : g_pal.warn, "OFFENSIVE: %s", sentinel_armed(st) ? "THE BOARD IS ARMED" : "THE BOARD IS NOT ARMED YET");
-    else sn_set(s_bd.v[3], g_pal.text, "DEFENSIVE: THE BOARD WILL NOT TRANSMIT");
+    if (sn_armed())
+        sn_set(s_bd.v[3], sentinel_armed(st) ? g_pal.danger : g_pal.warn, "TRANSMIT TOOL OPEN: %s", sentinel_armed(st) ? "THE BOARD IS ARMED" : "THE BOARD IS NOT ARMED YET");
+    else sn_set(s_bd.v[3], g_pal.text, "LISTENING ONLY: THE BOARD WILL NOT TRANSMIT");
     for (int i = 0; i < 3; i++) {
         const sentinel_event_t *e = i < st->evt_count ? sentinel_event(st, i) : NULL;
         if (e) sn_set(s_bd.v[4 + i], g_pal.label, "%-5s %s", e->src, e->text);
@@ -323,13 +323,12 @@ static void gps_status(const sentinel_state_t *st, char *line, size_t n, sn_leve
     else snprintf(line, n, "NO FIX YET, %d IN VIEW", st->sats_view);
 }
 
-static const sn_screen_t s_board = {.name = "RADIO BOARD", .purpose = "Is the radio board on, linked and whole? Switch it on or off.", .quote = "1.21 gigawatts!", /* Back to the Future */ .icon = ICON_CHIP, .build = board_build, .destroy = end};
-static const sn_screen_t s_gps   = {.name = "GPS", .purpose = "Do you have a position fix, and where are you?", .quote = "Roads? Where we're going, we don't need roads.", /* Back to the Future */ .icon = ICON_PIN, .flags = SN_BOARD, .build = gps_build, .destroy = end, .status = gps_status};
-static const sn_screen_t s_diag  = {.name = "DIAGNOSTICS", .purpose = "The link's counters and test commands, for when it misbehaves.", .quote = "I'm sorry, Dave. I'm afraid I can't do that.", /* 2001: A Space Odyssey */ .icon = ICON_TOOLS, .flags = SN_BOARD, .build = diag_build, .destroy = end};
+static const sn_screen_t s_board = {.name = "RADIO BOARD", .purpose = "Is the radio board on, linked and whole? Switch it on or off.", .icon = ICON_CHIP, .build = board_build, .destroy = end};
+static const sn_screen_t s_gps   = {.name = "GPS", .purpose = "Do you have a position fix, and where are you?", .icon = ICON_PIN, .flags = SN_BOARD, .build = gps_build, .destroy = end, .status = gps_status};
+static const sn_screen_t s_diag  = {.name = "DIAGNOSTICS", .purpose = "The link's counters and test commands, for when it misbehaves.", .icon = ICON_TOOLS, .flags = SN_BOARD, .build = diag_build, .destroy = end};
 
 static const sn_screen_t s_self = {.name    = "SELF TEST",
                                    .purpose = "Does each radio on the board still work?",
-                                   .quote   = "Fist my bump.", /* Project Hail Mary */
                                    .icon    = ICON_REFRESH,
                                    .flags   = SN_BOARD,
                                    .build   = selftest_build,
@@ -340,7 +339,7 @@ static const sn_screen_t *const s_kids[] = {&s_board, &s_gps, &s_diag, &s_self};
 
 const sn_screen_t sn_board_menu = {
     .name    = "BOARD",
-    .purpose = "The radio board that does the listening, and its GPS.", .quote = "I have a bad feeling about this.", /* Star Wars */
+    .purpose = "The radio board that does the listening, and its GPS.",
     .icon    = ICON_CHIP,
     .kids    = s_kids,
     .nkids   = 4,

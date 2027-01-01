@@ -1,13 +1,14 @@
 /*
- * SENTINEL > SPECTRUM: the two bands the radio board sweeps, one job to a
- * screen.
+ * The two bands the radio board sweeps, one job to a screen. SUB-GHZ holds
+ * the 433 MHz screens and JAM WATCH; 2.4 GHZ sits under WI-FI and SITE
+ * SURVEY is an area of its own on the SENTINEL tab.
  *
  *   433 MHZ       the band now and over the last minute or so
  *   TRANSMITTERS  the CC1101 parked on one frequency, timing what transmits
  *                 there and finding what repeats
+ *   JAM WATCH     what the jam watch thinks, and the evidence for it
  *   2.4 GHZ       the band now and over the last few minutes
  *   SITE SURVEY   a minute of both bands, kept as a named file
- *   JAM WATCH     what the jam watch thinks, and the evidence for it
  *
  * The history, the statistics and the jam watch live in the driver and run
  * whatever is on screen (deck_sentinel.h); these screens draw a copy. A
@@ -499,7 +500,7 @@ static void sv_done(lv_timer_t *t)
     s_sv.on     = false;
     s_sv.failed = !sentinel_site_write(s_sv.tag, s_sv.file, sizeof(s_sv.file));
     if (s_sp.render == sv_render) sv_render();
-    else sn_say(s_sv.failed ? SN_WARNING : SN_NOTE, s_sv.failed ? "SITE SURVEY: NOTHING WAS WRITTEN." : "SITE SURVEY SAVED. SEE SPECTRUM > SITE SURVEY.", 30000);
+    else sn_say(s_sv.failed ? SN_WARNING : SN_NOTE, s_sv.failed ? "SITE SURVEY: NOTHING WAS WRITTEN." : "SITE SURVEY SAVED. SEE SENTINEL > SITE SURVEY.", 30000);
 }
 
 /* The survey starts when the place has its name: Enter on an empty box is a
@@ -673,19 +674,19 @@ static void sv_status(const sentinel_state_t *st, char *line, size_t n, sn_level
     else snprintf(line, n, "%s", s_sv.file[0] ? "LAST ONE SAVED" : "Measure this place for a minute and keep it as a file.");
 }
 
-static const sn_screen_t s_sub = {.name = "433 MHZ", .purpose = "The 433 MHz band now and over the last minute.", .quote = "Amaze! Amaze! Amaze!", /* Project Hail Mary */ .icon = ICON_ANTENNA, .flags = SN_BOARD, .build = sub_build, .destroy = end};
-static const sn_screen_t s_tx  = {.name = "TRANSMITTERS", .purpose = "What transmits on one 433 MHz frequency, and how often.", .quote = "Party on, dudes!", /* Bill & Ted's Excellent Adventure */ .icon = ICON_REFRESH, .flags = SN_BOARD, .build = tx_build, .destroy = tx_destroy, .hold = tx_hold};
-static const sn_screen_t s_nrf = {.name = "2.4 GHZ", .purpose = "The 2.4 GHz band now and over the last five minutes.", .quote = "We got both kinds. We got country and western.", /* The Blues Brothers */ .icon = ICON_GAUGE, .flags = SN_BOARD, .build = nrf_build, .destroy = end};
-static const sn_screen_t s_site = {.name = "SITE SURVEY", .purpose = "Measure this place for a minute and keep it as a file.", .quote = "That rug really tied the room together.", /* The Big Lebowski */ .icon = ICON_PIN, .flags = SN_BOARD, .build = sv_build, .destroy = end, .status = sv_status};
-static const sn_screen_t s_jam = {.name = "JAM WATCH", .purpose = "Is someone jamming, and what is the evidence?", .quote = "Strange things are afoot at the Circle K.", /* Bill & Ted's Excellent Adventure */ .icon = ICON_ALERT, .flags = SN_BOARD, .build = jam_build, .destroy = end, .status = jam_status};
+static const sn_screen_t s_sub = {.name = "433 MHZ", .purpose = "The 433 MHz band now and over the last minute.", .icon = ICON_ANTENNA, .flags = SN_BOARD, .build = sub_build, .destroy = end};
+static const sn_screen_t s_tx  = {.name = "TRANSMITTERS", .purpose = "What transmits on one 433 MHz frequency, and how often.", .icon = ICON_REFRESH, .flags = SN_BOARD, .build = tx_build, .destroy = tx_destroy, .hold = tx_hold};
+const sn_screen_t sn_nrf_screen = {.name = "2.4 GHZ", .purpose = "The 2.4 GHz band now and over the last five minutes.", .icon = ICON_GAUGE, .flags = SN_BOARD, .build = nrf_build, .destroy = end};
+const sn_screen_t sn_survey_screen = {.name = "SITE SURVEY", .purpose = "Measure this place for a minute and keep it as a file.", .icon = ICON_PIN, .flags = SN_BOARD, .build = sv_build, .destroy = end, .status = sv_status};
+static const sn_screen_t s_jam = {.name = "JAM WATCH", .purpose = "Is someone jamming, and what is the evidence?", .icon = ICON_ALERT, .flags = SN_BOARD, .build = jam_build, .destroy = end, .status = jam_status};
 
-static const sn_screen_t *const s_kids[] = {&s_sub, &s_tx, &s_nrf, &s_site, &s_jam};
+static const sn_screen_t *const s_kids[] = {&s_sub, &s_tx, &s_jam};
 
-const sn_screen_t sn_spectrum_menu = {
-    .name    = "SPECTRUM",
-    .purpose = "The radio bands themselves: 433 MHz and 2.4 GHz.", .quote = "I'm going to have to science the shit out of this.", /* The Martian */
-    .icon    = ICON_GAUGE,
+const sn_screen_t sn_subghz_menu = {
+    .name    = "SUB-GHZ",
+    .purpose = "The 433 MHz band: what is on it, what transmits, and whether anyone is jamming.",
+    .icon    = ICON_ANTENNA,
     .kids    = s_kids,
-    .nkids   = 5,
+    .nkids   = 3,
     .status  = menu_status,
 };
